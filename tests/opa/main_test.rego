@@ -389,12 +389,24 @@ test_backend_auth_not_from_input if {
 }
 
 # No rule in either package holds the credential, so OPA's data API can't return
-# it: GET /v1/data/umzh/authz evaluates every rule, but no function.
+# it: GET /v1/data/umzh/authz evaluates every rule, but no function.  (system.rego
+# closes that path too; this guards the policy should --authorization be off.)
 test_backend_auth_in_no_rule if {
 	doc := data.umzh.authz with input as req_in("GET", "Task", "t1", "system/Task.r", org_a, "")
 		with opa.runtime as {"env": {"FHIR_BACKEND_AUTHORIZATION": "Basic c2VjcmV0"}}
 		with http.send as mock_task_a_auth
 	not contains(json.marshal(doc), "c2VjcmV0")
+}
+
+# Nor does any function return it: the query API can call functions, and
+# fhir_fetch hands back the response, never the request that carries the header.
+# The mock echoes nothing of the request.
+test_backend_auth_not_returned_by_fhir_fetch if {
+	resp := data.umzh.authz.fhir_fetch("http://hapi/fhir/Task/t1")
+		with opa.runtime as {"env": {"FHIR_BACKEND_AUTHORIZATION": "Basic dGVzdDp0ZXN0"}}
+		with http.send as mock_task_a_auth
+	resp.status_code == 200
+	not contains(json.marshal(resp), "dGVzdDp0ZXN0")
 }
 
 # ============================================================================

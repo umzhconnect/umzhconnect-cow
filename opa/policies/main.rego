@@ -27,8 +27,9 @@
 # rules 2 and 6 were removed in #7.
 #
 # Naming: this package isn't exposed outside the cluster, so it uses no `_`
-# prefix.  The backend credential is protected by being read inside a function,
-# which OPA's data API never evaluates, not by a name.
+# prefix.  The backend credential is protected by being read only inside
+# fhir_fetch, which returns the response but never the request, and by
+# system.rego, which closes the APIs that could still see it; not by a name.
 # =============================================================================
 
 package umzh.authz
@@ -176,16 +177,22 @@ fhir_base := base if {
 	base != ""
 } else := data.config.fhir_base
 
-# A GET on the FHIR server.  It carries Authorization when FHIR_BACKEND_AUTHORIZATION
-# is set in the OPA process environment, e.g. "Basic <base64(user:pass)>"; unset or
-# empty ⇒ no header.  The credential is a secret, so it's read here and only here:
-# OPA's data API returns the value of every rule, but never of a function.
-fhir_get(url) := {
+# GET <url> on the FHIR server and return the response.  The request carries
+# Authorization when FHIR_BACKEND_AUTHORIZATION is set in the OPA process
+# environment, e.g. "Basic <base64(user:pass)>"; unset or empty ⇒ no header.
+#
+# The credential is a secret, so it's read only here and never leaves this
+# function: no rule holds it (OPA's data API returns every rule's value), and no
+# function returns it (the query API can call any function).  The request object
+# that holds it goes straight into http.send and is never a result.  What can
+# still see it are explain traces, ad-hoc queries (opa.runtime() itself) and
+# policy uploads; system.rego, with OPA's --authorization=basic, refuses them all.
+fhir_fetch(url) := http.send({
 	"method": "GET",
 	"url": url,
 	"headers": object.union({"Accept": "application/fhir+json"}, backend_authorization(url)),
 	"force_json_decode": true,
-}
+})
 
 backend_authorization(_) := {"Authorization": auth} if {
 	auth := object.get(opa.runtime().env, "FHIR_BACKEND_AUTHORIZATION", "")
@@ -381,7 +388,7 @@ task_update_permitted(stored, submitted) if {
 # Not cached: the Consent must be re-read live on every request so that
 # revocation (status=inactive) and expiry take effect immediately.
 consent_search(sr_ref) := resp if {
-	resp := http.send(fhir_get(sprintf("%s/Consent?data=%s&status=active", [fhir_base, sr_ref])))
+	resp := fhir_fetch(sprintf("%s/Consent?data=%s&status=active", [fhir_base, sr_ref]))
 	resp.status_code == 200
 }
 
@@ -430,7 +437,7 @@ consent_grants(sr_ref) if {
 # Fetch <ref> from this party's partition.  Not cached: Task state,
 # ServiceRequest.status and QuestionnaireResponse.basedOn all decide access.
 fetched_resource(ref) := resource if {
-	resp := http.send(fhir_get(concat("/", [fhir_base, ref])))
+	resp := fhir_fetch(concat("/", [fhir_base, ref]))
 	resp.status_code == 200
 	resource := resp.body
 }

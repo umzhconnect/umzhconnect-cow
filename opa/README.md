@@ -2,7 +2,7 @@
 
 | Here (party-local) | What |
 |---|---|
-| `policies/` | The rego **policies** — party-local hard copies (`gateway.rego`, `main.rego`). Bind-mounted into the `opa` container at `/policies` (compose) / generated into the `opa-policies` ConfigMap (k8s). |
+| `policies/` | The rego **policies** — party-local hard copies (`gateway.rego`, `main.rego`, and `system.rego`, which gates OPA's own API). Bind-mounted into the `opa` container at `/policies` (compose) / generated into the `opa-policies` ConfigMap (k8s). |
 | `opa-config.json` | The party's OPA **data document** — just `fhir_base` (the base HAPI's `clinical-orders` partition). Static; mounted at `/config/opa-config.json`. **Compose only** — k8s uses its own `opa-config` ConfigMap (different HAPI address). |
 | `opa.yaml`, `ns.yaml`, `kustomization.yaml` | k8s Deployment + Service + `opa-config` ConfigMap, the `opa` **namespace**, and the kustomize entrypoint. |
 | `ingress.yaml` | Ingress exposing **only the gateway adapter decision entrypoint** (`/v1/data/umzh/authz/gateway`) so an external consumer (e.g. MuleSoft) can query decisions. |
@@ -10,7 +10,8 @@
 `policies/` holds only what the `umzh/authz/gateway` entrypoint needs:
 `gateway.rego` (the generic gateway/PEP request adapter — serves the APISIX
 gateway AND external consumers like MuleSoft) and `main.rego` (the consent /
-context rules it delegates to). There is no OPA-side param allowlist: the
+context rules it delegates to), plus `system.rego`, which decides what OPA's
+REST API serves at all. There is no OPA-side param allowlist: the
 gateway enforces param/`_include` allowlists at the edge via
 `umzh-capability-guard` instead.
 
@@ -118,14 +119,46 @@ Empty (the default) sends no such header — unchanged behaviour.
 **It does NOT go in `opa-config.json`.** That file is committed and holds only the
 non-secret `fhir_base`; a credential there would be a secret in git. Instead
 `main.rego` reads it from the OPA **process environment** via
-`opa.runtime().env.FHIR_BACKEND_AUTHORIZATION`, inside the function that builds
-its FHIR requests, and adds it to the headers only when non-empty. It's read in a
-function, not a rule, because OPA's data API returns the value of every rule (`GET
-/v1/data/umzh/authz/...`) but never of a function. Inject it at runtime — compose
+`opa.runtime().env.FHIR_BACKEND_AUTHORIZATION`, inside `fhir_fetch`, and adds it
+to the headers only when non-empty. `fhir_fetch` sends the request and returns the
+response, so the credential is the value of no rule (OPA's data API returns every
+rule's value, `GET /v1/data/umzh/authz/...`) and the result of no function (the
+query API can call any function). That alone doesn't keep it secret: an
+`?explain=full` trace shows the values bound during evaluation, and `/v1/query`
+can read `opa.runtime().env` directly. [OPA's API authorization](#opas-api-authorization-systemrego)
+closes both. Inject it at runtime — compose
 `environment:` (from `.env`) or, in k8s, a Secret on the OPA Deployment. (This is why the value can't live in the data
 document: the `openpolicyagent/opa` image is distroless — no shell/`envsubst` — so
 env-based config must be read through `opa.runtime().env`, not rendered into a
 file.)
+
+## OPA's API authorization (`system.rego`)
+
+OPA runs with `--authorization=basic` (compose and k8s), so it checks every call to
+its REST API against `policies/system.rego` (package `system.authz`). That policy
+is an allow-list, and everything else gets a `401`:
+
+| Allowed | For |
+|---|---|
+| `POST /v1/data/umzh/authz/gateway/decision` | the PEPs: APISIX, MuleSoft through the ingress |
+| `POST /v1/data/umzh/authz/allow` | the core policy, for in-cluster dev exploration (`requests/OPA/`); the ingress doesn't publish it |
+| `GET /health` | probes and `tests/scripts/wait-for-services.sh` |
+
+A decision call may carry `?pretty` and no other query parameter. That refuses
+`?explain` and `?instrument`, whose traces would show `FHIR_BACKEND_AUTHORIZATION`.
+Everything else is refused too: `/v1/query` and `/v1/compile` (any Rego, including
+`opa.runtime().env`), `/v1/policies` and data writes (replacing the policy), other
+documents and other methods. This holds for in-cluster callers too, which the
+ingress's path scoping doesn't cover.
+
+It authorizes **calls, not callers**: there's no `--authentication`, so OPA still
+answers a decision for anyone who reaches it. Restricting the callers is the
+platform's job (see [External access](#external-access-eg-mulesoft--ingressyaml)).
+To open another endpoint, add it to `system.rego` and its tests
+(`tests/opa/system_authz_test.rego`).
+
+**Still open:** OPA decision logging, if enabled with `nd_builtin_cache`, records
+`http.send` requests, headers included. Leave that off, or mask the headers.
 
 ## Overriding `fhir_base` (point OPA at a different backend)
 
@@ -193,19 +226,15 @@ POST https://opa.dev.umzhc.io.usz.ch/v1/data/umzh/authz/gateway/decision
 ⚠️ **The ingress deliberately publishes only `/v1/data/umzh/authz/gateway`** — not
 the core `/v1/data/umzh/authz/allow` (which trusts the token claims in its input, so a caller
 could claim any organization, scope or context → bypass), and not OPA's data/policy management (`/v1/policies`, `/v1/data`
-PUT/PATCH, `/v1/compile`, `/v1/query`). This path scoping is **edge** control, not
-authentication: OPA still trusts whoever reaches it (and does not verify the JWT
-signature — see the trust boundary above / `../BACKLOG.md`). In front of it you
-must also authenticate the platform (mTLS / a gateway credential at the WAF,
-ideally POST-only), and/or enable OPA's own API authn/authz (`--authentication`,
-`--authorization`) if anything but the trusted platform could reach the Service.
-Keep the base HAPI and the rest of OPA's API off the public internet
-(NetworkPolicy).
-
-> **Note:** OPA-level API authentication/authorization (token authn + an authz
-> policy that permits only POST to the decision path) is **not enabled yet** — it
-> can be enforced at a later stage. For now access is controlled at the edge
-> (ingress path scoping + the platform/WAF in front).
+PUT/PATCH, `/v1/compile`, `/v1/query`). Behind it, [`system.rego`](#opas-api-authorization-systemrego)
+refuses every call but a POST decision without `?explain`, whatever path or
+parameters the ingress lets through. Neither is **authentication**: OPA still
+trusts whoever reaches it (and does not verify the JWT signature — see the trust
+boundary above / `../BACKLOG.md`). In front of it you must also authenticate the
+platform (mTLS / a gateway credential at the WAF), and/or enable OPA's
+`--authentication` (with an identity check in `system.rego`) if anything but the
+trusted platform could reach the Service. Keep the base HAPI off the public
+internet (NetworkPolicy).
 
 ## Tests
 

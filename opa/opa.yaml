@@ -64,10 +64,14 @@ spec:
             - --addr=0.0.0.0:8181
             - --log-level=info
             - --skip-version-check
+            # OPA's own API is gated by policies/system.rego: decisions (POST, no
+            # explain) and /health only, for every caller, in-cluster included.
+            - --authorization=basic
             # A ConfigMap volume mounts files alongside a `..data` symlink and a
             # `..<timestamp>` dir, so a recursive load of /policies would read each
             # policy TWICE (→ "multiple default rules"). Skip the dot-prefixed
-            # entries; the top-level symlinks (main.rego, gateway.rego) still load.
+            # entries; the top-level symlinks (main.rego, gateway.rego, system.rego)
+            # still load.
             - --ignore=.*
             - /policies
             - /config/opa-config.json

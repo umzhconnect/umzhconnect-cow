@@ -84,6 +84,9 @@ services:
       - --addr=0.0.0.0:8181
       - --log-level=info
       - --skip-version-check
+      # OPA's own API is gated by opa/policies/system.rego: decisions (POST, no
+      # explain) and /health only. See opa/README.md.
+      - --authorization=basic
       - /policies
       - /config/opa-config.json
     volumes:

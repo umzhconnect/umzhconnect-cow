@@ -14,6 +14,7 @@ configMapGenerator:
     files:
       - gateway.rego=policies/gateway.rego
       - main.rego=policies/main.rego
+      - system.rego=policies/system.rego
 
 generatorOptions:
   disableNameSuffixHash: true

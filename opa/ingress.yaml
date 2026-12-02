@@ -11,12 +11,14 @@
 # trusts its input's token: a caller could claim any org, scope or context — see
 # requests/README).
 #
-# This is EDGE scoping, not authentication. OPA itself still trusts every caller
-# that reaches it, and even under this prefix an HTTP verb other than POST could
-# read/write base data at that path. So in front of this you MUST also:
+# This is EDGE scoping. Behind it, OPA runs with --authorization=basic and
+# policies/system.rego allows only POST to the decision path, with no ?explain
+# (whose trace would show the backend credential), so other verbs and query
+# parameters under this prefix get a 401. Neither is authentication: OPA still
+# answers whoever reaches it. So in front of this you MUST also:
 #   • terminate at the WAF / MuleSoft with the platform authenticated (mTLS or a
-#     gateway credential), and ideally restrict to POST; and/or
-#   • enable OPA's own API authn/authz (`--authentication`, `--authorization`)
+#     gateway credential); and/or
+#   • enable OPA's `--authentication` (plus an identity check in system.rego)
 #     if OPA may be reached by anything but the trusted platform.
 # Keep the base HAPI and the rest of OPA's API off the public internet.
 # =============================================================================
