@@ -41,12 +41,12 @@ routes:
       type: roundrobin
 
   # ─── Task list — JWT + scope (system/Task.s) + server-side requester filter ─
-  # Scope-gated to require .s, and umzh-task-requester-inject sets
-  # ?requester=<organization_reference> (an absolute Registry URL) from the
-  # caller's token so HAPI only returns Tasks the caller requested; it overwrites
-  # any caller-supplied requester, so the filter cannot be widened. No
-  # proxy-rewrite here — the requester is a query arg (set via set_uri_args) and
-  # the partition is added downstream by clinical-orders-fhir.
+  # Scope-gated to require .s. OPA's decision names the requester filter as the
+  # x-umzh-requester header (send_headers_upstream), and
+  # umzh-task-requester-inject moves it into ?requester=, overwriting any
+  # caller-supplied requester, so HAPI only returns Tasks the caller requested.
+  # No proxy-rewrite here — the requester is a query arg (set via set_uri_args)
+  # and the partition is added downstream by clinical-orders-fhir.
   - id: ext-task-list
     uri: /fhir/Task
     methods: [GET]
@@ -72,6 +72,7 @@ routes:
       opa:
         host: "${{OPA_URL}}"
         policy: "umzh/authz/gateway/decision"
+        send_headers_upstream: ["x-umzh-requester"]
       umzh-task-requester-inject: {}
     upstream:
       nodes:
@@ -103,17 +104,17 @@ routes:
       type: roundrobin
 
   # ─── Task update — capability-guard (no params, forwards body) + OPA (Rule 1d) ─
-  # Matches /fhir/Task/<id> only, with <id> in FHIR id syntax. OPA checks neither:
-  # HAPI ignores If-Match on a conditional PUT /Task?_id=<id> (no route here),
-  # nothing below a resource is a write target, and OPA builds its fetch URL from
-  # the id.
+  # Matches /fhir/Task/<id> only, with <id> in FHIR id syntax: HAPI ignores
+  # If-Match on a conditional PUT /Task?_id=<id> (no route here), nothing below a
+  # resource is a write target, and OPA builds its fetch URL from the id (OPA
+  # checks the id too).
   - id: ext-task-update
     uri: /fhir/Task/*
     methods: [PUT]
     vars:
       - - "uri"
         - "~~"
-        - "^/fhir/Task/[A-Za-z0-9.-]{1,64}$"
+        - '^/fhir/Task/[A-Za-z0-9.-]{1,64}\z'
     priority: 10
     plugins:
       openid-connect:
@@ -138,7 +139,7 @@ routes:
   # The types with a read interaction in the IG CapabilityStatement: those of
   # ext-readonly-search plus Questionnaire, ServiceRequest and Task. Matches
   # /fhir/<type>/<id> (two path segments), with <id> in FHIR id syntax: OPA builds
-  # its fetch URL from the id and doesn't check it. One-segment paths are handled
+  # its fetch URL from the id (and checks it too). One-segment paths are handled
   # by the search routes.
   - id: ext-fhir-read
     uris:
@@ -166,7 +167,7 @@ routes:
     vars:
       - - "uri"
         - "~~"
-        - "^/fhir/[^/]+/[A-Za-z0-9.-]{1,64}$"
+        - '^/fhir/[^/]+/[A-Za-z0-9.-]{1,64}\z'
     priority: 5
     plugins:
       openid-connect:

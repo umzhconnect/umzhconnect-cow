@@ -49,17 +49,28 @@ _task_search(query_string) := {"request": {
 
 # No bearer → denied → must be an explicit false (not undefined).
 test_allow_false_when_no_token if {
-	data.umzh.authz.gateway.allow == false with input as search_no_id
+	data.umzh.authz.gateway.decision.allow == false with input as search_no_id
 }
 
 # Valid Task scope → Task search (Rule 1a) allowed. Rule 1a does no http.send.
 test_allow_true_task_search if {
-	data.umzh.authz.gateway.allow == true with input as _task_search("")
+	data.umzh.authz.gateway.decision.allow == true with input as _task_search("")
+}
+
+# An allowed Task search names the requester filter, the caller's org, whatever
+# requester the client sent; Task search by _id too.  No other decision does.
+test_task_search_carries_requester_filter if {
+	every query_string in ["", "status=requested&requester=http://x/Organization/B"] {
+		data.umzh.authz.gateway.decision == {"allow": true, "headers": {"x-umzh-requester": "http://x/Organization/A"}} with input as _task_search(query_string)
+	}
+	_real_decision(_task_search("_id=t1").request) == {"allow": true, "headers": {"x-umzh-requester": "http://x/Organization/A"}}
+	_real_decision(object.union(_task_search("").request, {"path": "/fhir/Task/t1"})) == {"allow": true}
+	_real_decision(_create(_created)) == {"allow": true}
 }
 
 # The adapter hands _include values to main.rego, which decides on them.
 test_task_output_include_denied_without_context if {
-	data.umzh.authz.gateway.allow == false with input as _task_search("_include=Task:output-value-reference")
+	data.umzh.authz.gateway.decision.allow == false with input as _task_search("_include=Task:output-value-reference")
 }
 
 # _include needs _id, whichever value it is.
@@ -68,12 +79,12 @@ test_include_without_id_denied if {
 		"_include=Task:output-value-canonical",
 		"_include:iterate=DiagnosticReport:result",
 	] {
-		data.umzh.authz.gateway.allow == false with input as _task_search(query_string)
+		data.umzh.authz.gateway.decision.allow == false with input as _task_search(query_string)
 	}
 }
 
 test_include_with_id_allowed if {
-	data.umzh.authz.gateway.allow == true with input as _task_search("_id=t1&_include=Task:output-value-canonical")
+	data.umzh.authz.gateway.decision.allow == true with input as _task_search("_id=t1&_include=Task:output-value-canonical")
 		with http.send as _stored_task
 }
 
@@ -89,27 +100,27 @@ test_missing_query_string_denied if {
 		# The old object format isn't read as an empty query.
 		{"method": "GET", "path": "/fhir/Task", "query": {"_include": "Task:output-value-reference"}, "headers": _bearer},
 	] {
-		data.umzh.authz.gateway.allow == false with input as {"request": request}
+		data.umzh.authz.gateway.decision.allow == false with input as {"request": request}
 	}
 }
 
 # Malformed: bad percent-encoding, or `;` as a separator. Denied, not read as empty.
 test_malformed_query_string_denied if {
 	every query_string in ["_include=%zz", "_id=t1;_include=Task:output-value-reference"] {
-		data.umzh.authz.gateway.allow == false with input as _task_search(query_string)
+		data.umzh.authz.gateway.decision.allow == false with input as _task_search(query_string)
 	}
 }
 
 # A repeated _id is ANDed by the FHIR server; OPA won't pick one of them.
 test_repeated_id_denied if {
-	data.umzh.authz.gateway.allow == false with input as _task_search("_id=t1&_id=t2")
+	data.umzh.authz.gateway.decision.allow == false with input as _task_search("_id=t1&_id=t2")
 		with http.send as _stored_task
 }
 
 # Percent-encoding is decoded before the rules see the values.
 test_query_string_decoded if {
 	_main(_task_search("_id=%74%31")).resource_id == "t1"
-	data.umzh.authz.gateway._query_params == [{"_include": "Task:output-value-reference"}] with input as _task_search("_include=Task%3Aoutput-value-reference")
+	data.umzh.authz.gateway._query == {"_include": ["Task:output-value-reference"]} with input as _task_search("_include=Task%3Aoutput-value-reference")
 }
 
 # --- Writes through the real main.rego ---------------------------------------
@@ -173,6 +184,17 @@ test_update_decided_on_body_and_version if {
 	_real_decision(_write(_cancelled, {"if-match": `W/"3"`})) == {"allow": true}
 }
 
+# A repeated Authorization or If-Match, as an array of values or joined with ", ",
+# never allows: the gateway needn't refuse repeated headers for OPA's sake.
+test_repeated_header_never_allows if {
+	every authorization in [[_bearer.authorization, _bearer.authorization], concat(", ", [_bearer.authorization, _bearer.authorization])] {
+		_real_decision(object.union(_create(_created), {"headers": {"authorization": authorization}})) == {"allow": false, "status_code": 403}
+	}
+	every if_match in [[`W/"3"`, `W/"3"`], `W/"3", W/"3"`] {
+		not _real_decision(_write(_cancelled, {"if-match": if_match})).allow
+	}
+}
+
 test_wrong_version_answers_412 if {
 	every headers in [{"if-match": `W/"2"`}, {}] {
 		_real_decision(_write(_cancelled, headers)) == {"allow": false, "status_code": 412}
@@ -195,38 +217,38 @@ test_write_without_query_string_still_decided if {
 	_real_decision(object.remove(_write(_cancelled, {"if-match": `W/"2"`}), ["query_string"])) == {"allow": false, "status_code": 412}
 }
 
-# A query that doesn't parse reaches main.rego as query_params null, not [].
+# A query that doesn't parse reaches main.rego as query null, not {}.
 test_unparsed_query_is_null if {
 	every request in [
 		{"method": "GET", "path": "/fhir/Task", "headers": _bearer},
 		{"method": "GET", "path": "/fhir/Task", "query_string": "_include=%zz", "headers": _bearer},
 	] {
 		policy_input := data.umzh.authz.gateway._policy_input with input as {"request": request}
-		policy_input.query_params == null
+		policy_input.query == null
 	}
-	data.umzh.authz.gateway._policy_input.query_params == [] with input as _task_search("")
+	data.umzh.authz.gateway._policy_input.query == {} with input as _task_search("")
 }
 
-# --- query_params: every value of every parameter, one entry each ------------
+# --- query: every value of every parameter --------------------------------------
 _with_query(query_string) := {"request": {"path": "/fhir/Task", "query_string": query_string, "headers": {}}}
 
-test_query_params_lone_value if {
-	data.umzh.authz.gateway._query_params == [{"_include": "Task:output-value-reference"}] with input as _with_query("_include=Task:output-value-reference")
+test_query_lone_value if {
+	data.umzh.authz.gateway._query == {"_include": ["Task:output-value-reference"]} with input as _with_query("_include=Task:output-value-reference")
 }
 
 # A repeated parameter keeps every value: none is lost as with a duplicate JSON key.
-test_query_params_repeated_value if {
-	data.umzh.authz.gateway._query_params == [{"_include": "A:a"}, {"_include": "B:b"}] with input as _with_query("_include=A:a&_include=B:b")
+test_query_repeated_value if {
+	data.umzh.authz.gateway._query == {"_include": ["A:a", "B:b"]} with input as _with_query("_include=A:a&_include=B:b")
 }
 
-test_query_params_every_parameter if {
-	params := data.umzh.authz.gateway._query_params with input as _with_query("_id=t1&_include=A:a&_include:iterate=B:b&_include:iterate=C:c&_include:recurse=D:d")
-	{param | some param in params} == {{"_id": "t1"}, {"_include": "A:a"}, {"_include:iterate": "B:b"}, {"_include:iterate": "C:c"}, {"_include:recurse": "D:d"}}
+test_query_every_parameter if {
+	params := data.umzh.authz.gateway._query with input as _with_query("_id=t1&_include=A:a&_include:iterate=B:b&_include:iterate=C:c&_include:recurse=D:d")
+	params == {"_id": ["t1"], "_include": ["A:a"], "_include:iterate": ["B:b", "C:c"], "_include:recurse": ["D:d"]}
 }
 
 # A bare `?_include` is an empty value: kept, so the policy can refuse it.
-test_query_params_keep_empty_value if {
-	data.umzh.authz.gateway._query_params == [{"_include": ""}] with input as _with_query("_include")
+test_query_keep_empty_value if {
+	data.umzh.authz.gateway._query == {"_include": [""]} with input as _with_query("_include")
 }
 
 # --- Token context and scope action ------------------------------------------
@@ -299,7 +321,7 @@ test_if_match_reaches_main if {
 test_policy_input_is_flat if {
 	policy_input := data.umzh.authz.gateway._policy_input with input as _task_search("_id=t1")
 	object.keys(policy_input) == {
-		"method", "path", "query_params", "body",
+		"method", "path", "query", "body",
 		"header_if_match", "organization_reference", "scope", "context",
 	}
 	policy_input.organization_reference == "http://x/Organization/A"
@@ -337,7 +359,6 @@ test_missing_method_or_path_denied if {
 		{"path": "/fhir/Task", "query_string": "", "headers": _bearer},
 		{"method": "GET", "query_string": "", "headers": _bearer},
 	] {
-		policy_input := data.umzh.authz.gateway._policy_input with input as {"request": request}
 		data.umzh.authz.gateway.decision == {"allow": false, "status_code": 403} with input as {"request": request}
 	}
 }

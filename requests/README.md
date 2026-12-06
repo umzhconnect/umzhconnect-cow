@@ -46,18 +46,17 @@ token and injects the backend address itself.
   `_id` twice. A Task write also sends `body`, either the raw request body as a
   string or the same JSON as an object, and any `if-match` header: OPA denies a
   write it can't read. Forward the same `If-Match` and the same body to the FHIR
-  server, after refusing anything but valid `application/fhir+json` without
-  duplicate keys: the decision only holds for what OPA was sent.
-- **The consumer refuses what the IG doesn't offer.** OPA doesn't check these, so they
-  must stop at the consumer: an `If-None-Exist` header (never pass it to the FHIR
-  server), a write anywhere but `POST /fhir/Task` or `PUT /fhir/Task/{id}`, and a
-  resource id outside `^[A-Za-z0-9.-]{1,64}$`, in the path or in `_id`. On
-  MuleSoft, declaring them in the OAS isn't enough unless strict header validation is
-  enabled, so check that undeclared headers are rejected.
+  server: the decision only holds for what OPA was sent.
+- **What the consumer checks itself.** OPA only authorizes. The consumer must
+  authenticate the token, enforce the IG's allowlists, refuse malformed requests and
+  limit a Task search to the caller, exactly as listed in
+  [`opa/README.md`, "What each layer checks"](../opa/README.md#what-each-layer-checks).
 - **Response:** `{ "result": { "allow": true } }` (allow) or
   `{ "result": { "allow": false, "status_code": 403 } }` (deny). Treat anything
   where `allow` is not `true` as **deny**, and answer the client with `status_code`:
-  412 on a Task update with a missing or stale `If-Match`, otherwise 403.
+  412 on a Task update with a missing or stale `If-Match`, otherwise 403. An allowed
+  Task search also carries `"headers": { "x-umzh-requester": "<org>" }`: set
+  `requester=<org>` on the query you forward, replacing any the client sent.
 - **The consumer passes NO `fhir_base`, NO scope, NO org, NO context.** OPA decodes
   `scope` / `organization_reference` / `authorization_details` from the bearer, and
   reads `fhir_base` (which FHIR server to read Consent/Task from) from its **own
@@ -92,9 +91,10 @@ organization, scope or context.
 ## Environment (`environments/Local.bru`)
 
 Points at the default host ports (gateway `:9081`, custodian `:9087`, OPA `:9181`,
-auth server `:8180`), the `orgA` test org identity, and `orgRef` set to
-this party's test org (the test suite's `OUR_ORG`). Adjust these to your ecosystem — `orgRef` must equal
-the token's `organization_reference`. The client id is not set here: the
+auth server `:8180`), the `orgA` test org identity, `orgRef` set to this
+party's org, and `serviceRequestRef`, the context `Auth/Get token` binds the token
+to (the ServiceRequest `Gateway/Search ServiceRequest` reads). Adjust these to your
+ecosystem — `orgRef` must equal the token's `organization_reference`. The client id is not set here: the
 custodian always uses its own `CLIENT_ID` (`L2_CLIENT_ID` in `.env`).
 
 `accessToken`, `taskId`, `taskVersion`, and `bearerToken` are secret vars — filled at

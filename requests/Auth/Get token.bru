@@ -36,7 +36,7 @@ docs {
   assertion AND runs the client_credentials exchange at the auth server, then
   returns the token response. The access token is saved to `accessToken` and
   carries this party's SMART scopes, organization_reference claim and the
-  service request context as `fhirContext`.
+  service request context in `authorization_details`.
 
   Body fields are optional: `scope` ({{scope}}) requests specific SMART scopes —
   omit it to fall back to the custodian's DEFAULT_SCOPE. The client is always
@@ -44,7 +44,8 @@ docs {
   `authorization_details` (RFC 9396, type
   `http://fhir.ch/ig/ch-umzh-connect/context`) binds the token to one
   ServiceRequest ({{serviceRequestRef}}); the custodian forwards it to the AS
-  as-is, and the gateway checks the resulting `fhirContext`. Send a single
+  as-is, and OPA reads the token's `authorization_details`. Send a single
   context entry — OPA rejects tokens bound to more than one. The AS still
-  decides what it grants: decode the token to confirm `fhirContext` is present.
+  decides what it grants: decode the token to confirm `authorization_details`
+  is present.
 }

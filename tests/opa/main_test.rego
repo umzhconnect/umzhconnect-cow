@@ -185,7 +185,7 @@ mock_not_found(_) := {"status_code": 404, "body": {}}
 req_in(method, rtype, rid, scope, org, ctx) := {
 	"method": method,
 	"path": type_path(rtype, rid),
-	"query_params": [],
+	"query": {},
 	"organization_reference": org,
 	"scope": scope,
 	"context": ctx,
@@ -196,18 +196,18 @@ type_path(rtype, "") := sprintf("/fhir/%s", [rtype])
 type_path(rtype, rid) := sprintf("/fhir/%s/%s", [rtype, rid]) if rid != ""
 
 # The query parameters of a search: _id when rid isn't "", then the extras.
-search_params(rid, extra) := array.concat([{"_id": rid} | rid != ""], extra)
+search_params(rid, extra) := object.union({"_id": [rid] | rid != ""}, extra)
 
 # GET /fhir/Task?_id=<rid>&_include=..., or without _id when rid is "".
 task_include_in(rid, includes, ctx) := object.union(req_in("GET", "Task", rid, "system/Task.rs", org_a, ctx), {
 	"path": "/fhir/Task",
-	"query_params": search_params(rid, [{"_include": value} | some value in includes]),
+	"query": search_params(rid, {"_include": includes | count(includes) > 0}),
 })
 
 # GET /fhir/<rtype>?_id=<rid>.
 search_in(rtype, rid, scope, ctx) := object.union(req_in("GET", rtype, rid, scope, org_a, ctx), {
 	"path": sprintf("/fhir/%s", [rtype]),
-	"query_params": search_params(rid, []),
+	"query": search_params(rid, {}),
 })
 
 # A Task create with the given body.
@@ -303,31 +303,17 @@ test_1b_include_denied_on_read if {
 test_3_include_denied_without_id if {
 	not data.umzh.authz.allow with input as object.union(
 		req_in("GET", "Questionnaire", "", "system/Questionnaire.s", org_a, ""),
-		{"query_params": [{"_include": "Questionnaire:x"}]},
+		{"query": {"_include": ["Questionnaire:x"]}},
 	)
 }
 
 # ============================================================================
-# Backend configuration — fhir_base and the optional backend credential come
-# from OPA's own data document and environment, never from the input.
+# Backend configuration — fhir_base comes from OPA's own data document, never
+# from the input.
 # ============================================================================
 
-# Default: no FHIR_BASE env → fhir_base comes from the opa-config.json data doc.
 test_fhir_base_from_data_config if {
-	data.umzh.authz.fhir_base == "http://cfg/fhir/clinical-orders" with opa.runtime as {"env": {}}
-		with data.config as {"fhir_base": "http://cfg/fhir/clinical-orders"}
-}
-
-# A non-empty FHIR_BASE env overrides the data document (external-backend case).
-test_fhir_base_env_override_wins if {
-	data.umzh.authz.fhir_base == "https://external/fhir" with opa.runtime as {"env": {"FHIR_BASE": "https://external/fhir"}}
-		with data.config as {"fhir_base": "http://cfg/fhir/clinical-orders"}
-}
-
-# An empty FHIR_BASE env is ignored → falls back to the data document.
-test_fhir_base_empty_env_falls_back if {
-	data.umzh.authz.fhir_base == "http://cfg/fhir/clinical-orders" with opa.runtime as {"env": {"FHIR_BASE": ""}}
-		with data.config as {"fhir_base": "http://cfg/fhir/clinical-orders"}
+	data.umzh.authz.fhir_base == "http://cfg/fhir" with data.config as {"fhir_base": "http://cfg/fhir"}
 }
 
 # A caller can't choose the FHIR server: input.fhir_base is ignored.
@@ -346,67 +332,7 @@ mock_task_from_config(req) := {"status_code": 200, "body": {"requester": {"refer
 # No FHIR server configured → nothing is allowed, not even a rule that fetches nothing.
 test_denied_without_fhir_base if {
 	not data.umzh.authz.allow with input as req_in("GET", "Task", "", "system/Task.s", org_a, "")
-		with opa.runtime as {"env": {}}
 		with data.config as {}
-}
-
-# The optional backend credential. Mocks assert on req.headers.
-
-# Task-fetch mock that ALSO requires the configured Authorization header.
-mock_task_a_auth(req) := {"status_code": 200, "body": {"requester": {"reference": org_a}}} if {
-	contains(req.url, "/Task/")
-	req.headers.Authorization == "Basic dGVzdDp0ZXN0"
-}
-
-# Task-fetch mock that requires NO Authorization header.
-mock_task_a_noauth(req) := {"status_code": 200, "body": {"requester": {"reference": org_a}}} if {
-	contains(req.url, "/Task/")
-	not req.headers.Authorization
-}
-
-test_backend_auth_attached_when_set if {
-	data.umzh.authz.allow with input as req_in("GET", "Task", "t1", "system/Task.r", org_a, "")
-		with opa.runtime as {"env": {"FHIR_BACKEND_AUTHORIZATION": "Basic dGVzdDp0ZXN0"}}
-		with http.send as mock_task_a_auth
-}
-
-test_backend_auth_absent_when_unset if {
-	every env in [{}, {"FHIR_BACKEND_AUTHORIZATION": ""}] {
-		data.umzh.authz.allow with input as req_in("GET", "Task", "t1", "system/Task.r", org_a, "")
-			with opa.runtime as {"env": env}
-			with http.send as mock_task_a_noauth
-	}
-}
-
-# The input can't set the credential either.
-test_backend_auth_not_from_input if {
-	data.umzh.authz.allow with input as object.union(
-		req_in("GET", "Task", "t1", "system/Task.r", org_a, ""),
-		{"fhir_authorization": "Basic dGVzdDp0ZXN0"},
-	)
-		with opa.runtime as {"env": {}}
-		with http.send as mock_task_a_noauth
-}
-
-# No rule in either package holds the credential, so OPA's data API can't return
-# it: GET /v1/data/umzh/authz evaluates every rule, but no function.  (system.rego
-# closes that path too; this guards the policy should --authorization be off.)
-test_backend_auth_in_no_rule if {
-	doc := data.umzh.authz with input as req_in("GET", "Task", "t1", "system/Task.r", org_a, "")
-		with opa.runtime as {"env": {"FHIR_BACKEND_AUTHORIZATION": "Basic c2VjcmV0"}}
-		with http.send as mock_task_a_auth
-	not contains(json.marshal(doc), "c2VjcmV0")
-}
-
-# Nor does any function return it: the query API can call functions, and
-# fhir_fetch hands back the response, never the request that carries the header.
-# The mock echoes nothing of the request.
-test_backend_auth_not_returned_by_fhir_fetch if {
-	resp := data.umzh.authz.fhir_fetch("http://hapi/fhir/Task/t1")
-		with opa.runtime as {"env": {"FHIR_BACKEND_AUTHORIZATION": "Basic dGVzdDp0ZXN0"}}
-		with http.send as mock_task_a_auth
-	resp.status_code == 200
-	not contains(json.marshal(resp), "dGVzdDp0ZXN0")
 }
 
 # ============================================================================
@@ -703,7 +629,7 @@ test_4b_task_input_not_in_graph if {
 # Rule 5 — metadata (always)
 # ============================================================================
 test_5_metadata_allowed if {
-	data.umzh.authz.allow with input as {"method": "GET", "path": "/fhir/metadata", "query_params": [], "organization_reference": "", "scope": "", "context": ""}
+	data.umzh.authz.allow with input as {"method": "GET", "path": "/fhir/metadata", "query": {}, "organization_reference": "", "scope": "", "context": ""}
 }
 
 # ============================================================================
@@ -752,26 +678,25 @@ test_4_denied_without_usable_context if {
 	}
 }
 
-# query_params is optional: no entry means no _include.
-# query_params is optional and defaults to [].
-test_query_params_default_empty if {
-	data.umzh.authz.allow with input as object.remove(req_in("GET", "Task", "", "system/Task.s", org_a, ""), ["query_params"])
+# query is optional and defaults to {}: no entry means no _include.
+test_query_default_empty if {
+	data.umzh.authz.allow with input as object.remove(req_in("GET", "Task", "", "system/Task.s", org_a, ""), ["query"])
 }
 
 # null is the adapter's "couldn't parse": a GET search depends on its query
 # parameters, so it's denied; a read names its resource in the path, and a write's
 # query decides nothing, so they're still decided.
-test_null_query_params_denies_only_get_search if {
-	not data.umzh.authz.allow with input as object.union(req_in("GET", "Task", "", "system/Task.s", org_a, ""), {"query_params": null})
-	data.umzh.authz.allow with input as object.union(req_in("GET", "Task", "t1", "system/Task.r", org_a, ""), {"query_params": null})
+test_null_query_denies_only_get_search if {
+	not data.umzh.authz.allow with input as object.union(req_in("GET", "Task", "", "system/Task.s", org_a, ""), {"query": null})
+	data.umzh.authz.allow with input as object.union(req_in("GET", "Task", "t1", "system/Task.r", org_a, ""), {"query": null})
 		with http.send as mock_task_a
-	data.umzh.authz.allow with input as object.union(create_in(new_task), {"query_params": null})
+	data.umzh.authz.allow with input as object.union(create_in(new_task), {"query": null})
 }
 
-# query_params must be a list of {name: value} entries.
-test_get_search_query_params_not_a_list_denied if {
-	every query_params in [{"_id": "t1"}, "_id=t1", null, ["_id=t1"]] {
-		not data.umzh.authz.allow with input as object.union(search_in("Task", "t1", "system/Task.s", ""), {"query_params": query_params})
+# query must be {name: [values]}.
+test_get_search_query_not_values_by_name_denied if {
+	every query in [{"_id": "t1"}, "_id=t1", null, ["_id=t1"]] {
+		not data.umzh.authz.allow with input as object.union(search_in("Task", "t1", "system/Task.s", ""), {"query": query})
 			with http.send as mock_task_a
 	}
 }
@@ -780,13 +705,32 @@ test_get_search_query_params_not_a_list_denied if {
 test_get_search_with_two_ids_denied if {
 	data.umzh.authz.allow with input as search_in("Task", "t1", "system/Task.s", "")
 		with http.send as mock_task_a
-	not data.umzh.authz.allow with input as object.union(search_in("Task", "t1", "system/Task.s", ""), {"query_params": [{"_id": "t1"}, {"_id": "t2"}]})
+	not data.umzh.authz.allow with input as object.union(search_in("Task", "t1", "system/Task.s", ""), {"query": {"_id": ["t1", "t2"]}})
 		with http.send as mock_task_a
 }
 
 # ============================================================================
 # Cross-cutting — a search needs s
 # ============================================================================
+# The requested id goes into OPA's fetch URL, so it must be a FHIR id.  `_search`
+# would pass as an id, and Rule 3 would treat the search as a read.
+test_id_in_path_not_fhir_syntax_denied if {
+	not data.umzh.authz.allow with input as req_in("GET", "Questionnaire", "_search", "system/Questionnaire.r", org_a, "")
+}
+
+# OPA's fetch drops everything from `#` and would check Task/mine, while the FHIR
+# server uses the last segment of _id and returns Task/victim.  mock_task_a answers
+# every Task fetch with one of ours, as the cut-off fetch would.
+test_id_in_search_not_fhir_syntax_denied if {
+	not data.umzh.authz.allow with input as search_in("Task", "mine#/Task/victim", "system/Task.s", "")
+		with http.send as mock_task_a
+}
+
+test_fhir_id_allowed if {
+	data.umzh.authz.allow with input as search_in("Task", "Ab-1.2", "system/Task.s", "")
+		with http.send as mock_task_a
+}
+
 test_1b_search_denied_with_r_only if {
 	not data.umzh.authz.allow with input as search_in("Task", "t1", "system/Task.r", "")
 		with http.send as mock_task_a
@@ -836,10 +780,10 @@ test_same_id_read_needs_r_search_needs_s if {
 # ============================================================================
 test_resource_from_path_and_id if {
 	data.umzh.authz.requested_ref == "Patient/p1" with input as {"method": "GET", "path": "/fhir/Patient/p1"}
-	data.umzh.authz.requested_ref == "Patient/p1" with input as {"method": "GET", "path": "/fhir/Patient", "query_params": [{"_id": "p1"}]}
+	data.umzh.authz.requested_ref == "Patient/p1" with input as {"method": "GET", "path": "/fhir/Patient", "query": {"_id": ["p1"]}}
 	data.umzh.authz.resource_id == "" with input as {"method": "GET", "path": "/fhir/Patient"}
 	# Two _id values name no single resource (and the search is denied).
-	data.umzh.authz.resource_id == "" with input as {"method": "GET", "path": "/fhir/Patient", "query_params": [{"_id": "p1"}, {"_id": "p2"}]}
+	data.umzh.authz.resource_id == "" with input as {"method": "GET", "path": "/fhir/Patient", "query": {"_id": ["p1", "p2"]}}
 }
 
 # An id in the input is ignored: only the path and _id name the resource.
@@ -860,7 +804,7 @@ test_deeper_path_denied if {
 # Rule 5 is the CapabilityStatement read, not every method on its path.
 test_5_metadata_only_get if {
 	every method in ["POST", "PUT", "DELETE"] {
-		not data.umzh.authz.allow with input as {"method": method, "path": "/fhir/metadata", "query_params": [], "organization_reference": "", "scope": "", "context": ""}
+		not data.umzh.authz.allow with input as {"method": method, "path": "/fhir/metadata", "query": {}, "organization_reference": "", "scope": "", "context": ""}
 	}
 }
 
@@ -868,6 +812,5 @@ test_5_metadata_only_get if {
 test_version_mismatch_needs_admissible if {
 	not data.umzh.authz.task_version_mismatch with input as object.union(update_in(stored_task), {"header_if_match": `W/"2"`})
 		with http.send as mock_task_a
-		with opa.runtime as {"env": {}}
 		with data.config as {}
 }

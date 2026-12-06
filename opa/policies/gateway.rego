@@ -25,48 +25,15 @@ import rego.v1
 # This package only maps the request into main.rego's input. What the request
 # targets, and the FHIR server OPA reads from, are main.rego's to work out.
 #
-# Naming: the ingress publishes this package, so only its entrypoints — `decision`,
-# `allow` and `status_code` — are public.  Everything else is `_`-prefixed.
+# Naming: the ingress publishes this package, so only its entrypoint, `decision`, is
+# public.  Everything else is `_`-prefixed.
 #
-# ── RESPONSIBILITIES (see BACKLOG.md) ───────────────────────────────────────
-# The API gateway in front of OPA (such as APISIX, MuleSoft or Kong) and OPA split
-# the work. OPA authorizes; it relies on the gateway for everything below and does
-# not check it again.
-#
-# The API gateway is responsible for:
-#   - Authentication. It validates the bearer token (signature, issuer, expiry)
-#     BEFORE calling OPA. _claims below does NOT verify the signature; it only
-#     reads the claims, so OPA decides on an already-authenticated token.
-#     OPA-side signature verification is a tracked improvement — see BACKLOG.md.
-#   - Allowlists. Only the operations, header parameters and query parameters the
-#     IG offers pass, everything else is refused: per route, the permitted methods
-#     and paths, query parameter names, _include and _include:iterate values, and
-#     headers. For example, an If-None-Exist header is refused (conditionalCreate
-#     is false), and so is any write but POST /fhir/Task or PUT /fhir/Task/<id>.
-#   - Sanity checks on header and query parameter values and on the body. For
-#     example, a resource id, in the path or in _id, matches FHIR id syntax
-#     ^[A-Za-z0-9.-]{1,64}$ (OPA builds its fetch URL from it), _id is
-#     single-valued, each header name appears once, and a write's body is valid
-#     application/fhir+json with no duplicate keys (OPA and the FHIR server could
-#     each keep a different one of the values).
-#   - Scoping a Task search to the caller. On GET /fhir/Task it sets
-#     requester=<the token's organization_reference> on the query it forwards to
-#     the FHIR server, replacing any requester the client sent. OPA only decides
-#     whether the search may run; without this, it returns every Task.
-#   - Forwarding to OPA exactly what it forwards to the FHIR server: the raw query
-#     string ("" if none) byte for byte, the If-Match header and the body (as the
-#     raw string or as the same JSON object). OPA
-#     reads _id and the _include values from that query string, and its decision
-#     only holds for what it was sent. (The requester filter above is the one
-#     addition, made after OPA's decision.)
-#
-# OPA is responsible for:
-#   - The authorization decision: SMART scopes, the caller's organization, the
-#     token's context and the Consent / context graph (main.rego).
-#   - Interpreting the request it is sent, and denying what it can't interpret: a
-#     request without a bearer token, a path deeper than /fhir/<type>/<id>, and a
-#     GET search whose query string is missing or malformed, or names _id more
-#     than once.
+# Responsibilities: OPA authorizes.  The API gateway in front of it (APISIX,
+# MuleSoft, Kong, ...) authenticates the token, enforces the IG's allowlists,
+# refuses malformed requests and limits a Task search to the caller.
+# opa/README.md, "What each layer checks", lists exactly what the gateway must do
+# and what OPA denies itself.  _claims below does NOT verify the token's
+# signature (see BACKLOG.md).
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
@@ -74,26 +41,22 @@ import rego.v1
 # ---------------------------------------------------------------------------
 
 # What every API gateway queries: {"allow": true}, or {"allow": false,
-# "status_code": 403 | 412}.
-decision := {"allow": true} if allow
-
-decision := {"allow": false, "status_code": status_code} if not allow
-
-# `default allow := false` makes `allow` an EXPLICIT boolean: a denied query returns
-# {"result": false} rather than an undefined {}.
-default allow := false
-
-allow if {
+# "status_code": 412} for a missing or stale If-Match, else 403.  An allowed
+# Task search also carries {"headers": {"x-umzh-requester": <the caller's
+# organization_reference>}}: the gateway sets that as requester= on the query
+# it forwards, replacing any requester the client sent.
+decision := object.union({"allow": true}, _obligations) if {
 	_token_present
 	data.umzh.authz.allow with input as _policy_input
-}
-
-# What a consumer answers instead of 403 when allow is false.
-default status_code := 403
-
-status_code := 412 if {
+} else := {"allow": false, "status_code": 412} if {
 	_token_present
 	data.umzh.authz.task_version_mismatch with input as _policy_input
+} else := {"allow": false, "status_code": 403}
+
+default _obligations := {}
+
+_obligations := {"headers": {"x-umzh-requester": filter}} if {
+	filter := data.umzh.authz.requester_filter with input as _policy_input
 }
 
 # ---------------------------------------------------------------------------
@@ -137,20 +100,13 @@ _context := _contexts[0] if count(_contexts) == 1
 # The request
 # ---------------------------------------------------------------------------
 
-# The query, parsed here from the raw string: every value is an array, and a
-# repeated parameter keeps all its values.  Missing, not a string, or malformed
-# (bad percent-encoding, `;` as a separator) ⇒ undefined.
+# The query, parsed here from the raw string: {name: [values]}, so a repeated
+# parameter keeps all its values.  Missing, not a string, or malformed (bad
+# percent-encoding, `;` as a separator) ⇒ null: main.rego then denies a GET
+# search, which depends on it, rather than read it as "no parameters".
+default _query := null
+
 _query := urlquery.decode_object(input.request.query_string) if is_string(input.request.query_string)
-
-# Every query parameter as its own {name: value} entry: a repeated one is several
-# entries.  null when the query didn't parse: main.rego then denies a GET search,
-# which depends on them, rather than read it as "no parameters".
-default _query_params := null
-
-_query_params := [{key: value} |
-	some key, values in _query
-	some value in values
-] if is_object(_query)
 
 # The body of a write, in either form: the raw string the gateway forwards to the
 # FHIR server, or that same JSON as an object.  The gateway has already refused
@@ -175,7 +131,7 @@ _if_match := _header("if-match")
 _policy_input := {
 	"method":          object.get(input.request, "method", ""),
 	"path":            object.get(input.request, "path", ""),
-	"query_params":    _query_params,
+	"query":           _query,
 	"body":            _body,
 	"header_if_match": _if_match,
 

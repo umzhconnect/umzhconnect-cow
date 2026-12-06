@@ -33,8 +33,16 @@ task_id: jsonpath "$.id"
 [Asserts]
 jsonpath "$.resourceType" == "Task"
 
-# List — requester-injected to our org; the new Task is present (Rule 1a).
-# Cache-Control: no-cache bypasses HAPI's search-result cache
+# A Task of another placer, written straight to the FHIR server.
+POST {{proxy_url}}/fhir/Task
+Content-Type: application/fhir+json
+{"resourceType":"Task","status":"requested","intent":"order","identifier":[{"system":"urn:umzhc:test","value":"e2e"}],"requester":{"reference":"http://localhost:9084/fhir/Organization/SomeoneElse"}}
+HTTP 201
+[Captures]
+other_task_id: jsonpath "$.id"
+
+# List — filtered to our org by OPA's x-umzh-requester (Rule 1a): our Task, not
+# the other placer's. Cache-Control: no-cache bypasses HAPI's search-result cache
 # (reuse_cached_search_results_millis, default 60s) so the just-created Task is
 # visible immediately rather than served from a stale cached result set.
 GET {{gateway_url}}/fhir/Task
@@ -44,6 +52,26 @@ HTTP 200
 [Asserts]
 jsonpath "$.resourceType" == "Bundle"
 jsonpath "$.entry[*].resource.id" includes "{{task_id}}"
+jsonpath "$.entry[*].resource.id" not includes "{{other_task_id}}"
+
+# The client can't widen it: a requester= and an x-umzh-requester naming the
+# other placer are both replaced.
+GET {{gateway_url}}/fhir/Task
+Authorization: Bearer {{token}}
+Cache-Control: no-cache
+x-umzh-requester: http://localhost:9084/fhir/Organization/SomeoneElse
+[QueryStringParams]
+requester: http://localhost:9084/fhir/Organization/SomeoneElse
+HTTP 200
+[Asserts]
+jsonpath "$.entry[*].resource.id" includes "{{task_id}}"
+jsonpath "$.entry[*].resource.id" not includes "{{other_task_id}}"
+
+# The other placer's Task by _id — Rule 1b denies.
+GET {{gateway_url}}/fhir/Task?_id={{other_task_id}}
+Authorization: Bearer {{token}}
+Cache-Control: no-cache
+HTTP 403
 
 # Delta polling — _lastUpdated passes the guard.
 GET {{gateway_url}}/fhir/Task?_lastUpdated=gt2000-01-01
@@ -181,7 +209,8 @@ HTTP 400
 [Asserts]
 jsonpath "$.issue[0].diagnostics" contains "unsupported search parameter: owner"
 
-# --- Write bodies: capability-guard checks them before OPA and HAPI ----------
+# --- Write bodies: capability-guard checks Content-Type and size; OPA and HAPI
+#     read the same raw body ----------------------------------------------------
 
 # Only application/fhir+json → 415.
 POST {{gateway_url}}/fhir/Task
@@ -194,62 +223,64 @@ HTTP 415
 [Asserts]
 jsonpath "$.issue[0].diagnostics" contains "application/fhir+json"
 
-# Not JSON → 400.
+# Only UTF-8, the charset OPA reads the body in → 415.
+POST {{gateway_url}}/fhir/Task
+Authorization: Bearer {{token}}
+Content-Type: application/fhir+json; charset=Shift_JIS
+```
+{"resourceType":"Task","status":"requested","intent":"order","requester":{"reference":"{{our_org}}"}}
+```
+HTTP 415
+[Asserts]
+jsonpath "$.issue[0].diagnostics" contains "UTF-8"
+
+# Not JSON, or not one object: OPA can't read it → 403.
 POST {{gateway_url}}/fhir/Task
 Authorization: Bearer {{token}}
 Content-Type: application/fhir+json
 ```
 {"resourceType":"Task",
 ```
-HTTP 400
-[Asserts]
-jsonpath "$.issue[0].diagnostics" contains "not a JSON object"
+HTTP 403
 
-# JSON, but not one object → 400.
 POST {{gateway_url}}/fhir/Task
 Authorization: Bearer {{token}}
 Content-Type: application/fhir+json
 ```
 [{"resourceType":"Task"}]
 ```
-HTTP 400
-[Asserts]
-jsonpath "$.issue[0].diagnostics" contains "not a JSON object"
+HTTP 403
 
-# The same key twice: OPA and HAPI could each keep a different requester → 400.
+# A repeated key: OPA and HAPI both keep the last value. Ours last → allowed and
+# stored as ours. If an upgrade of either side changes that, this fails.
+POST {{gateway_url}}/fhir/Task
+Authorization: Bearer {{token}}
+Content-Type: application/fhir+json
+```
+{"resourceType":"Task","status":"requested","intent":"order","identifier":[{"system":"urn:umzhc:test","value":"e2e"}],"requester":{"reference":"http://localhost:9084/fhir/Organization/SomeoneElse"},"requester":{"reference":"{{our_org}}"}}
+```
+HTTP 201
+[Asserts]
+jsonpath "$.requester.reference" == "{{our_org}}"
+
+# Someone else's last, at the top level or nested → OPA sees theirs → 403.
 POST {{gateway_url}}/fhir/Task
 Authorization: Bearer {{token}}
 Content-Type: application/fhir+json
 ```
 {"resourceType":"Task","status":"requested","intent":"order","requester":{"reference":"{{our_org}}"},"requester":{"reference":"http://localhost:9084/fhir/Organization/SomeoneElse"}}
 ```
-HTTP 400
-[Asserts]
-jsonpath "$.issue[0].diagnostics" contains "duplicate key in request body: requester"
+HTTP 403
 
-# Disguised with an escape: compared decoded → 400.
-POST {{gateway_url}}/fhir/Task
-Authorization: Bearer {{token}}
-Content-Type: application/fhir+json
-```
-{"resourceType":"Task","status":"requested","intent":"order","requester":{"reference":"{{our_org}}"},"requester":{"reference":"http://localhost:9084/fhir/Organization/SomeoneElse"}}
-```
-HTTP 400
-[Asserts]
-jsonpath "$.issue[0].diagnostics" contains "duplicate key in request body: requester"
-
-# Nested: twice in the same inner object → 400.
 POST {{gateway_url}}/fhir/Task
 Authorization: Bearer {{token}}
 Content-Type: application/fhir+json
 ```
 {"resourceType":"Task","status":"requested","intent":"order","requester":{"reference":"{{our_org}}","reference":"http://localhost:9084/fhir/Organization/SomeoneElse"}}
 ```
-HTTP 400
-[Asserts]
-jsonpath "$.issue[0].diagnostics" contains "duplicate key in request body: reference"
+HTTP 403
 
-# The same key in different objects is fine, and a charset parameter is allowed.
+# charset=utf-8 is allowed.
 POST {{gateway_url}}/fhir/Task
 Authorization: Bearer {{token}}
 Content-Type: application/fhir+json; charset=utf-8

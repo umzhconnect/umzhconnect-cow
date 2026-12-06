@@ -33,7 +33,8 @@ docs {
   may this caller run GET /fhir/Task? Pass the request being proxied
   (method/path/query) + the client's bearer. OPA decodes scope/org/context
   from the token and injects fhir_base from its OWN config — you pass NEITHER.
-  Response: { "result": { "allow": true } } or
-  { "result": { "allow": false, "status_code": 403 } }. (Allows when the token
+  Response: { "result": { "allow": true, "headers": { "x-umzh-requester": "<org>" } } }
+  or { "result": { "allow": false, "status_code": 403 } }. (Allows when the token
   carries system/Task.s — or the combined system/Task.crus — and a non-empty org.)
+  Forward the search with requester=<org>, replacing any requester the client sent.
 }

@@ -27,9 +27,7 @@
 # rules 2 and 6 were removed in #7.
 #
 # Naming: this package isn't exposed outside the cluster, so it uses no `_`
-# prefix.  The backend credential is protected by being read only inside
-# fhir_fetch, which returns the response but never the request, and by
-# system.rego, which closes the APIs that could still see it; not by a name.
+# prefix.
 # =============================================================================
 
 package umzh.authz
@@ -43,22 +41,20 @@ import rego.v1
 #   "method": "GET",
 #   "path": "/fhir/ServiceRequest",                 # the resource type, and the id
 #                                                   # for a read; see below
-#   "query_params": [                               # optional, defaults to []; null
+#   "query": {                                      # optional, defaults to {}; null
 #                                                   # (unparsable) denies a GET search
-#     {"_id": "ReferralOrthopedicSurgery"},         # one parameter per entry, in any
-#     {"_include": "ServiceRequest:subject"},       # order; a repeated one is several
-#     {"_include": "ServiceRequest:requester"},     # entries
-#     {"_include:iterate": "PractitionerRole:practitioner"},
-#     {"_include:iterate": "DiagnosticReport:result"}
-#   ],
+#     "_id": ["ReferralOrthopedicSurgery"],         # each parameter's values
+#     "_include": ["ServiceRequest:subject", "ServiceRequest:requester"],
+#     "_include:iterate": ["PractitionerRole:practitioner", "DiagnosticReport:result"]
+#   },
 #   "body": {},                                     # a write's parsed body
 #   "header_if_match": "",                          # the If-Match header, "" if none
 #   "organization_reference": "https://registry.example.org/fhir/Organization/HospitalF",
 #   "scope": "system/Patient.rs system/ServiceRequest.rs ...",
 #   "context": "ServiceRequest/ReferralOrthopedicSurgery"   # the token's one context, "" if none
 # }
-# The last three come from the token.  The FHIR server OPA reads from, and its
-# credential, are never input: see the backend configuration below.
+# The last three come from the token.  The FHIR server OPA reads from is never
+# input: see the backend configuration below.
 # ---------------------------------------------------------------------------
 
 # Default deny
@@ -74,9 +70,16 @@ allow if {
 # nothing is allowed, not even the rules that fetch nothing.
 admissible if {
 	fhir_base != ""
-	query_params_usable
+	query_usable
 	includes_permitted
+	valid_id
 }
+
+# OPA puts the id into its fetch URL, so it must be a FHIR id.  The gateway refuses
+# anything else first; this is defense in depth.
+valid_id if resource_id == ""
+
+valid_id if regex.match(`^[A-Za-z0-9.-]{1,64}$`, resource_id)
 
 # ==========================================================================
 # The request — what it targets, read from the path and the query parameters
@@ -103,7 +106,7 @@ resource_id := path_parts[1] if instance_level
 
 resource_id := id if {
 	type_level
-	[id] := [value | some param in query_params; some key, value in param; key == "_id"]
+	[id] := query._id
 }
 
 # The resource this request names, e.g. "Patient/123".
@@ -126,32 +129,32 @@ read_action := "s" if get_search
 
 read_action := "r" if get_read
 
-# The query parameters, [] when the input has none.  The adapter sends null for a
-# query string it couldn't parse.
-query_params := object.get(input, "query_params", [])
+# The query, {name: [values]}, {} when the input has none.  The adapter sends null
+# for a query string it couldn't parse.
+query := object.get(input, "query", {})
 
-# A GET search's decision depends on its query parameters: _id names the resource,
-# and the _include values are checked.  So it needs them as a list of {name: value}
-# entries, with at most one _id: the FHIR server ANDs a repeated _id, and OPA would
-# have to pick one.  null, the adapter's "couldn't parse", is no list, so it's
-# denied rather than read as "no parameters".  A read names its resource in the
-# path, and a write's query doesn't decide anything, so neither needs them.
-query_params_usable if not get_search
+# A GET search's decision depends on its query: _id names the resource, and the
+# _include values are checked.  So it needs the query as {name: [values]}, with at
+# most one _id: the FHIR server ANDs a repeated _id, and OPA would have to pick
+# one.  null, the adapter's "couldn't parse", is no object, so it's denied rather
+# than read as "no parameters".  A read names its resource in the path, and a
+# write's query doesn't decide anything, so neither needs it.
+query_usable if not get_search
 
-query_params_usable if {
+query_usable if {
 	get_search
-	is_array(query_params)
-	every param in query_params {
-		is_object(param)
+	is_object(query)
+	every values in query {
+		is_array(values)
 	}
-	count([param | some param in query_params; "_id" in object.keys(param)]) <= 1
+	count(object.get(query, "_id", [])) <= 1
 }
 
-# The _include and _include:iterate values among the query parameters.
+# The _include and _include:iterate values in the query.
 includes := [value |
-	some param in query_params
-	some key, value in param
+	some key, values in query
 	startswith(key, "_include")
+	some value in values
 ]
 
 # _include and _include:iterate only on a search by _id.  Without one, the search
@@ -168,49 +171,32 @@ includes_permitted if {
 # Backend configuration — this OPA instance's own, never the caller's
 # ==========================================================================
 
-# The FHIR server OPA reads Consent / Task / ServiceRequest from.  The per-instance
-# data document (opa-config.json) sets it.  A non-empty FHIR_BASE in the OPA
-# process environment overrides it, so a party can point the same policies and
-# config at another (e.g. cluster-external) backend without editing that file.
-fhir_base := base if {
-	base := object.get(opa.runtime().env, "FHIR_BASE", "")
-	base != ""
-} else := data.config.fhir_base
+# The FHIR server OPA reads Consent / Task / ServiceRequest from: the
+# clinical-orders proxy, like the gateway.  The proxy's PROXY_* settings choose
+# the backend and add its credential, so OPA holds no secret.  Set by the data
+# document (opa-config.json; the opa-config ConfigMap in k8s), never the input.
+default fhir_base := ""
 
-# GET <url> on the FHIR server and return the response.  The request carries
-# Authorization when FHIR_BACKEND_AUTHORIZATION is set in the OPA process
-# environment, e.g. "Basic <base64(user:pass)>"; unset or empty ⇒ no header.
-#
-# The credential is a secret, so it's read only here and never leaves this
-# function: no rule holds it (OPA's data API returns every rule's value), and no
-# function returns it (the query API can call any function).  The request object
-# that holds it goes straight into http.send and is never a result.  What can
-# still see it are explain traces, ad-hoc queries (opa.runtime() itself) and
-# policy uploads; system.rego, with OPA's --authorization=basic, refuses them all.
+fhir_base := data.config.fhir_base
+
+# GET <url> on the FHIR server and return the response.
 fhir_fetch(url) := http.send({
 	"method": "GET",
 	"url": url,
-	"headers": object.union({"Accept": "application/fhir+json"}, backend_authorization(url)),
+	"headers": {"Accept": "application/fhir+json"},
 	"force_json_decode": true,
 })
-
-backend_authorization(_) := {"Authorization": auth} if {
-	auth := object.get(opa.runtime().env, "FHIR_BACKEND_AUTHORIZATION", "")
-	auth != ""
-} else := {}
 
 # ==========================================================================
 # Rule 1a: Task search — require system/Task.s
 # ------------------------------------------------------------------------
-# The API gateway also adds requester=<organization_reference> to the query it
-# forwards, so the FHIR server returns only Tasks where the caller is the named
-# requester. The scope check here gates *whether* the search may run; the
-# requester filter scopes *what it returns*.
+# The scope check here gates *whether* the search may run; requester_filter
+# below, which the gateway sets as requester= on the query it forwards, scopes
+# *what it returns*: only Tasks where the caller is the named requester.
 #
 # organization_reference must be non-empty: the requester filter is the ONLY
-# thing scoping a Task search to the caller, and a gateway with no value to add
-# would let the FHIR server return every Task in the partition. Fail closed
-# rather than rely on that downstream filter.
+# thing scoping a Task search to the caller, and without a value the FHIR server
+# would return every Task in the partition. Fail closed.
 # ==========================================================================
 permitted if {
 	resource_type == "Task"
@@ -218,6 +204,13 @@ permitted if {
 	resource_id == ""
 	input.organization_reference != ""
 	has_smart_scope("Task", "s")
+}
+
+# The requester filter for every Task search.
+requester_filter := input.organization_reference if {
+	resource_type == "Task"
+	get_search
+	input.organization_reference != ""
 }
 
 # ==========================================================================

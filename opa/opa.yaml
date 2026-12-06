@@ -3,17 +3,15 @@
 #
 # The external gateway (clinical-orders namespace) calls this at
 # opa.opa.svc.cluster.local:8181 (its OPA_URL). OPA in turn reads the live
-# Consent/Task/ServiceRequest it needs DIRECTLY from the base HAPI — not through
-# the clinical-orders proxy: OPA is an internal consumer of the source of truth,
-# so it uses the explicit partition path and skips the outward proxy's
-# partition-hiding / self-link rewriting (which only matter to external callers)
-# and its extra hop on the policy hot path.
+# Consent/Task/ServiceRequest it needs through the clinical-orders proxy, like the
+# gateway: the proxy's PROXY_* settings choose the backend and add its
+# credential, so OPA holds no secret.
 #
 # The rego policies are shared with docker compose (generated into the
 # `opa-policies` ConfigMap from opa/policies/*.rego). Only the data document
-# differs by environment — fhir_base must be the in-cluster HAPI address — so it
+# differs by environment — fhir_base must be the in-cluster proxy address — so it
 # is a k8s-specific ConfigMap here (compose uses opa/opa-config.json with the
-# service name `hapi-fhir:8080`).
+# service name `clinical-orders-fhir:8080`).
 # =============================================================================
 apiVersion: v1
 kind: ConfigMap
@@ -21,12 +19,12 @@ metadata:
   name: opa-config
 data:
   # OPA's data document. Static; distroless OPA can't envsubst, so the value is
-  # baked per environment. Points DIRECTLY at the base HAPI's clinical-orders
-  # partition (cross-namespace FQDN).
+  # baked per environment. Points at the clinical-orders proxy (cross-namespace
+  # FQDN).
   opa-config.json: |
     {
       "config": {
-        "fhir_base": "http://hapi-fhir.hapi-fhir.svc.cluster.local:8080/fhir/clinical-orders"
+        "fhir_base": "http://clinical-orders-fhir.clinical-orders.svc.cluster.local:8080/fhir"
       }
     }
 ---
@@ -75,27 +73,6 @@ spec:
             - --ignore=.*
             - /policies
             - /config/opa-config.json
-          env:
-            # OPTIONAL fhir_base override (read via opa.runtime().env in
-            # main.rego). Lets a party point THIS otherwise-identical bundle at a
-            # DIFFERENT (e.g. cluster-external) FHIR backend without editing the
-            # committed opa-config ConfigMap. Unset/empty ⇒ opa-config.json wins.
-            # Uncomment and set to the backend's /fhir[/<partition>] base:
-            # - name: FHIR_BASE
-            #   value: https://fhir.partner.example/fhir
-            # OPTIONAL Authorization header OPA attaches to its FHIR fetches when
-            # the HAPI requires credentials (read via opa.runtime().env in
-            # main.rego). Kept in a Secret, not the ConfigMap. optional:true ⇒
-            # the deployment works with no such Secret (env unset → no header).
-            # Enable with:
-            #   kubectl -n opa create secret generic opa-backend-fhir-auth \
-            #     --from-literal=authorization='Basic <base64(user:pass)>'
-            - name: FHIR_BACKEND_AUTHORIZATION
-              valueFrom:
-                secretKeyRef:
-                  name: opa-backend-fhir-auth
-                  key: authorization
-                  optional: true
           ports:
             - containerPort: 8181
           securityContext:
