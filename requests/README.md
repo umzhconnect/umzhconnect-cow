@@ -54,7 +54,9 @@ token and injects the backend address itself.
 - **Response:** `{ "result": { "allow": true } }` (allow) or
   `{ "result": { "allow": false, "status_code": 403 } }` (deny). Treat anything
   where `allow` is not `true` as **deny**, and answer the client with `status_code`:
-  412 on a Task update with a missing or stale `If-Match`, otherwise 403.
+  412 on a Task update with a missing or stale `If-Match`, otherwise 403. An allowed
+  Task search also carries `"headers": { "x-umzh-requester": "<org>" }`: set
+  `requester=<org>` on the query you forward, replacing any the client sent.
 - **The consumer passes NO `fhir_base`, NO scope, NO org, NO context.** OPA decodes
   `scope` / `organization_reference` / `authorization_details` from the bearer, and
   reads `fhir_base` (which FHIR server to read Consent/Task from) from its **own

@@ -33,8 +33,16 @@ task_id: jsonpath "$.id"
 [Asserts]
 jsonpath "$.resourceType" == "Task"
 
-# List — requester-injected to our org; the new Task is present (Rule 1a).
-# Cache-Control: no-cache bypasses HAPI's search-result cache
+# A Task of another placer, written straight to the FHIR server.
+POST {{proxy_url}}/fhir/Task
+Content-Type: application/fhir+json
+{"resourceType":"Task","status":"requested","intent":"order","identifier":[{"system":"urn:umzhc:test","value":"e2e"}],"requester":{"reference":"http://localhost:9084/fhir/Organization/SomeoneElse"}}
+HTTP 201
+[Captures]
+other_task_id: jsonpath "$.id"
+
+# List — filtered to our org by OPA's x-umzh-requester (Rule 1a): our Task, not
+# the other placer's. Cache-Control: no-cache bypasses HAPI's search-result cache
 # (reuse_cached_search_results_millis, default 60s) so the just-created Task is
 # visible immediately rather than served from a stale cached result set.
 GET {{gateway_url}}/fhir/Task
@@ -44,6 +52,26 @@ HTTP 200
 [Asserts]
 jsonpath "$.resourceType" == "Bundle"
 jsonpath "$.entry[*].resource.id" includes "{{task_id}}"
+jsonpath "$.entry[*].resource.id" not includes "{{other_task_id}}"
+
+# The client can't widen it: a requester= and an x-umzh-requester naming the
+# other placer are both replaced.
+GET {{gateway_url}}/fhir/Task
+Authorization: Bearer {{token}}
+Cache-Control: no-cache
+x-umzh-requester: http://localhost:9084/fhir/Organization/SomeoneElse
+[QueryStringParams]
+requester: http://localhost:9084/fhir/Organization/SomeoneElse
+HTTP 200
+[Asserts]
+jsonpath "$.entry[*].resource.id" includes "{{task_id}}"
+jsonpath "$.entry[*].resource.id" not includes "{{other_task_id}}"
+
+# The other placer's Task by _id — Rule 1b denies.
+GET {{gateway_url}}/fhir/Task?_id={{other_task_id}}
+Authorization: Bearer {{token}}
+Cache-Control: no-cache
+HTTP 403
 
 # Delta polling — _lastUpdated passes the guard.
 GET {{gateway_url}}/fhir/Task?_lastUpdated=gt2000-01-01

@@ -41,14 +41,23 @@ import rego.v1
 # ---------------------------------------------------------------------------
 
 # What every API gateway queries: {"allow": true}, or {"allow": false,
-# "status_code": 412} for a missing or stale If-Match, else 403.
-decision := {"allow": true} if {
+# "status_code": 412} for a missing or stale If-Match, else 403.  An allowed
+# Task search also carries {"headers": {"x-umzh-requester": <the caller's
+# organization_reference>}}: the gateway sets that as requester= on the query
+# it forwards, replacing any requester the client sent.
+decision := object.union({"allow": true}, _obligations) if {
 	_token_present
 	data.umzh.authz.allow with input as _policy_input
 } else := {"allow": false, "status_code": 412} if {
 	_token_present
 	data.umzh.authz.task_version_mismatch with input as _policy_input
 } else := {"allow": false, "status_code": 403}
+
+default _obligations := {}
+
+_obligations := {"headers": {"x-umzh-requester": filter}} if {
+	filter := data.umzh.authz.requester_filter with input as _policy_input
+}
 
 # ---------------------------------------------------------------------------
 # The token

@@ -57,6 +57,17 @@ test_allow_true_task_search if {
 	data.umzh.authz.gateway.decision.allow == true with input as _task_search("")
 }
 
+# An allowed Task search names the requester filter, the caller's org, whatever
+# requester the client sent; Task search by _id too.  No other decision does.
+test_task_search_carries_requester_filter if {
+	every query_string in ["", "status=requested&requester=http://x/Organization/B"] {
+		data.umzh.authz.gateway.decision == {"allow": true, "headers": {"x-umzh-requester": "http://x/Organization/A"}} with input as _task_search(query_string)
+	}
+	_real_decision(_task_search("_id=t1").request) == {"allow": true, "headers": {"x-umzh-requester": "http://x/Organization/A"}}
+	_real_decision(object.union(_task_search("").request, {"path": "/fhir/Task/t1"})) == {"allow": true}
+	_real_decision(_create(_created)) == {"allow": true}
+}
+
 # The adapter hands _include values to main.rego, which decides on them.
 test_task_output_include_denied_without_context if {
 	data.umzh.authz.gateway.decision.allow == false with input as _task_search("_include=Task:output-value-reference")

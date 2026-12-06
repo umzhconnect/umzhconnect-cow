@@ -190,15 +190,13 @@ fhir_fetch(url) := http.send({
 # ==========================================================================
 # Rule 1a: Task search — require system/Task.s
 # ------------------------------------------------------------------------
-# The API gateway also adds requester=<organization_reference> to the query it
-# forwards, so the FHIR server returns only Tasks where the caller is the named
-# requester. The scope check here gates *whether* the search may run; the
-# requester filter scopes *what it returns*.
+# The scope check here gates *whether* the search may run; requester_filter
+# below, which the gateway sets as requester= on the query it forwards, scopes
+# *what it returns*: only Tasks where the caller is the named requester.
 #
 # organization_reference must be non-empty: the requester filter is the ONLY
-# thing scoping a Task search to the caller, and a gateway with no value to add
-# would let the FHIR server return every Task in the partition. Fail closed
-# rather than rely on that downstream filter.
+# thing scoping a Task search to the caller, and without a value the FHIR server
+# would return every Task in the partition. Fail closed.
 # ==========================================================================
 permitted if {
 	resource_type == "Task"
@@ -206,6 +204,13 @@ permitted if {
 	resource_id == ""
 	input.organization_reference != ""
 	has_smart_scope("Task", "s")
+}
+
+# The requester filter for every Task search.
+requester_filter := input.organization_reference if {
+	resource_type == "Task"
+	get_search
+	input.organization_reference != ""
 }
 
 # ==========================================================================
