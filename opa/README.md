@@ -51,9 +51,11 @@ request's shape, and OPA relies on that. It must do these, because OPA doesn't:
 | Refuse a write body that isn't valid `application/fhir+json`, or that has duplicate keys | OPA and the FHIR server parse the body separately; with a duplicate key, each could keep a different value, such as a different `requester` | `umzh-capability-guard` on the write routes: wrong `Content-Type` → `415`; not one JSON object, over 1 MB, or a key twice in one object at any depth (compared decoded, so `"requester"` counts) → `400` |
 | Forward to OPA exactly what it forwards to the FHIR server: the raw query string (`""` if none), `If-Match` and the body, as the raw string or as the same JSON object | OPA reads `_id` and the `_include` values from the query string, and its decision only holds for what it was sent. The requester filter is the one addition, made after OPA's decision | `umzh-capability-guard` sets `input.request.query_string`, and `body` as the raw string |
 
-OPA checks none of these. It denies what it can't interpret instead of guessing:
+OPA checks none of these except the id syntax, which it checks again as defense in
+depth. It denies what it can't interpret instead of guessing:
 - **No bearer token**, or one that doesn't decode, on every request, `/fhir/metadata` included.
 - **A path deeper than `/fhir/<type>/<id>`**, such as a `/_history/<n>`: OPA can't name what it targets.
+- **An id outside `^[A-Za-z0-9.-]{1,64}$`**, in the path or in `_id`: OPA puts it into its fetch URL.
 - **A GET search (`GET /fhir/<type>`) whose query string it can't use:** missing, not a string, malformed (bad percent-encoding, `;` as a separator), or naming `_id` more than once. It parses the query string itself, with `urlquery.decode_object`, so a repeated parameter keeps every value. A read names its resource in the path, and a write's query decides nothing, so they don't need one.
 
 `main.rego` rules 1b/1d/4/4b call `http.send` back to the FHIR server

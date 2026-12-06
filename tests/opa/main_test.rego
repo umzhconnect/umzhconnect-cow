@@ -787,6 +787,25 @@ test_get_search_with_two_ids_denied if {
 # ============================================================================
 # Cross-cutting — a search needs s
 # ============================================================================
+# The requested id goes into OPA's fetch URL, so it must be a FHIR id.  `_search`
+# would pass as an id, and Rule 3 would treat the search as a read.
+test_id_in_path_not_fhir_syntax_denied if {
+	not data.umzh.authz.allow with input as req_in("GET", "Questionnaire", "_search", "system/Questionnaire.r", org_a, "")
+}
+
+# OPA's fetch drops everything from `#` and would check Task/mine, while the FHIR
+# server uses the last segment of _id and returns Task/victim.  mock_task_a answers
+# every Task fetch with one of ours, as the cut-off fetch would.
+test_id_in_search_not_fhir_syntax_denied if {
+	not data.umzh.authz.allow with input as search_in("Task", "mine#/Task/victim", "system/Task.s", "")
+		with http.send as mock_task_a
+}
+
+test_fhir_id_allowed if {
+	data.umzh.authz.allow with input as search_in("Task", "Ab-1.2", "system/Task.s", "")
+		with http.send as mock_task_a
+}
+
 test_1b_search_denied_with_r_only if {
 	not data.umzh.authz.allow with input as search_in("Task", "t1", "system/Task.r", "")
 		with http.send as mock_task_a

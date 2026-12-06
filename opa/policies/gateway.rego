@@ -30,8 +30,8 @@ import rego.v1
 #
 # ── RESPONSIBILITIES (see BACKLOG.md) ───────────────────────────────────────
 # The API gateway in front of OPA (such as APISIX, MuleSoft or Kong) and OPA split
-# the work. OPA authorizes; it relies on the gateway for everything below and does
-# not check it again.
+# the work. OPA authorizes; it relies on the gateway for everything below and, apart
+# from the id syntax, does not check it again.
 #
 # The API gateway is responsible for:
 #   - Authentication. It validates the bearer token (signature, issuer, expiry)
@@ -45,7 +45,7 @@ import rego.v1
 #     is false), and so is any write but POST /fhir/Task or PUT /fhir/Task/<id>.
 #   - Sanity checks on header and query parameter values and on the body. For
 #     example, a resource id, in the path or in _id, matches FHIR id syntax
-#     ^[A-Za-z0-9.-]{1,64}$ (OPA builds its fetch URL from it), _id is
+#     ^[A-Za-z0-9.-]{1,64}$ (OPA builds its fetch URL from it, and checks it too), _id is
 #     single-valued, each header name appears once, and a write's body is valid
 #     application/fhir+json with no duplicate keys (OPA and the FHIR server could
 #     each keep a different one of the values).
@@ -64,9 +64,9 @@ import rego.v1
 #   - The authorization decision: SMART scopes, the caller's organization, the
 #     token's context and the Consent / context graph (main.rego).
 #   - Interpreting the request it is sent, and denying what it can't interpret: a
-#     request without a bearer token, a path deeper than /fhir/<type>/<id>, and a
-#     GET search whose query string is missing or malformed, or names _id more
-#     than once.
+#     request without a bearer token, a path deeper than /fhir/<type>/<id>, an id
+#     outside FHIR id syntax, and a GET search whose query string is missing or
+#     malformed, or names _id more than once.
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------

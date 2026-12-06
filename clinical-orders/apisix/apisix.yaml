@@ -103,10 +103,10 @@ routes:
       type: roundrobin
 
   # ─── Task update — capability-guard (no params, forwards body) + OPA (Rule 1d) ─
-  # Matches /fhir/Task/<id> only, with <id> in FHIR id syntax. OPA checks neither:
-  # HAPI ignores If-Match on a conditional PUT /Task?_id=<id> (no route here),
-  # nothing below a resource is a write target, and OPA builds its fetch URL from
-  # the id.
+  # Matches /fhir/Task/<id> only, with <id> in FHIR id syntax: HAPI ignores
+  # If-Match on a conditional PUT /Task?_id=<id> (no route here), nothing below a
+  # resource is a write target, and OPA builds its fetch URL from the id (OPA
+  # checks the id too).
   - id: ext-task-update
     uri: /fhir/Task/*
     methods: [PUT]
@@ -138,7 +138,7 @@ routes:
   # The types with a read interaction in the IG CapabilityStatement: those of
   # ext-readonly-search plus Questionnaire, ServiceRequest and Task. Matches
   # /fhir/<type>/<id> (two path segments), with <id> in FHIR id syntax: OPA builds
-  # its fetch URL from the id and doesn't check it. One-segment paths are handled
+  # its fetch URL from the id (and checks it too). One-segment paths are handled
   # by the search routes.
   - id: ext-fhir-read
     uris:

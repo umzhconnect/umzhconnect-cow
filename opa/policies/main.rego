@@ -76,7 +76,14 @@ admissible if {
 	fhir_base != ""
 	query_params_usable
 	includes_permitted
+	valid_id
 }
+
+# OPA puts the id into its fetch URL, so it must be a FHIR id.  The gateway refuses
+# anything else first; this is defense in depth.
+valid_id if resource_id == ""
+
+valid_id if regex.match(`^[A-Za-z0-9.-]{1,64}$`, resource_id)
 
 # ==========================================================================
 # The request — what it targets, read from the path and the query parameters
