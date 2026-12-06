@@ -49,17 +49,17 @@ _task_search(query_string) := {"request": {
 
 # No bearer → denied → must be an explicit false (not undefined).
 test_allow_false_when_no_token if {
-	data.umzh.authz.gateway.allow == false with input as search_no_id
+	data.umzh.authz.gateway.decision.allow == false with input as search_no_id
 }
 
 # Valid Task scope → Task search (Rule 1a) allowed. Rule 1a does no http.send.
 test_allow_true_task_search if {
-	data.umzh.authz.gateway.allow == true with input as _task_search("")
+	data.umzh.authz.gateway.decision.allow == true with input as _task_search("")
 }
 
 # The adapter hands _include values to main.rego, which decides on them.
 test_task_output_include_denied_without_context if {
-	data.umzh.authz.gateway.allow == false with input as _task_search("_include=Task:output-value-reference")
+	data.umzh.authz.gateway.decision.allow == false with input as _task_search("_include=Task:output-value-reference")
 }
 
 # _include needs _id, whichever value it is.
@@ -68,12 +68,12 @@ test_include_without_id_denied if {
 		"_include=Task:output-value-canonical",
 		"_include:iterate=DiagnosticReport:result",
 	] {
-		data.umzh.authz.gateway.allow == false with input as _task_search(query_string)
+		data.umzh.authz.gateway.decision.allow == false with input as _task_search(query_string)
 	}
 }
 
 test_include_with_id_allowed if {
-	data.umzh.authz.gateway.allow == true with input as _task_search("_id=t1&_include=Task:output-value-canonical")
+	data.umzh.authz.gateway.decision.allow == true with input as _task_search("_id=t1&_include=Task:output-value-canonical")
 		with http.send as _stored_task
 }
 
@@ -89,20 +89,20 @@ test_missing_query_string_denied if {
 		# The old object format isn't read as an empty query.
 		{"method": "GET", "path": "/fhir/Task", "query": {"_include": "Task:output-value-reference"}, "headers": _bearer},
 	] {
-		data.umzh.authz.gateway.allow == false with input as {"request": request}
+		data.umzh.authz.gateway.decision.allow == false with input as {"request": request}
 	}
 }
 
 # Malformed: bad percent-encoding, or `;` as a separator. Denied, not read as empty.
 test_malformed_query_string_denied if {
 	every query_string in ["_include=%zz", "_id=t1;_include=Task:output-value-reference"] {
-		data.umzh.authz.gateway.allow == false with input as _task_search(query_string)
+		data.umzh.authz.gateway.decision.allow == false with input as _task_search(query_string)
 	}
 }
 
 # A repeated _id is ANDed by the FHIR server; OPA won't pick one of them.
 test_repeated_id_denied if {
-	data.umzh.authz.gateway.allow == false with input as _task_search("_id=t1&_id=t2")
+	data.umzh.authz.gateway.decision.allow == false with input as _task_search("_id=t1&_id=t2")
 		with http.send as _stored_task
 }
 

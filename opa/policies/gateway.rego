@@ -25,8 +25,8 @@ import rego.v1
 # This package only maps the request into main.rego's input. What the request
 # targets, and the FHIR server OPA reads from, are main.rego's to work out.
 #
-# Naming: the ingress publishes this package, so only its entrypoints — `decision`,
-# `allow` and `status_code` — are public.  Everything else is `_`-prefixed.
+# Naming: the ingress publishes this package, so only its entrypoint, `decision`, is
+# public.  Everything else is `_`-prefixed.
 #
 # ── RESPONSIBILITIES (see BACKLOG.md) ───────────────────────────────────────
 # The API gateway in front of OPA (such as APISIX, MuleSoft or Kong) and OPA split
@@ -75,27 +75,14 @@ import rego.v1
 # ---------------------------------------------------------------------------
 
 # What every API gateway queries: {"allow": true}, or {"allow": false,
-# "status_code": 403 | 412}.
-decision := {"allow": true} if allow
-
-decision := {"allow": false, "status_code": status_code} if not allow
-
-# `default allow := false` makes `allow` an EXPLICIT boolean: a denied query returns
-# {"result": false} rather than an undefined {}.
-default allow := false
-
-allow if {
+# "status_code": 412} for a missing or stale If-Match, else 403.
+decision := {"allow": true} if {
 	_token_present
 	data.umzh.authz.allow with input as _policy_input
-}
-
-# What a consumer answers instead of 403 when allow is false.
-default status_code := 403
-
-status_code := 412 if {
+} else := {"allow": false, "status_code": 412} if {
 	_token_present
 	data.umzh.authz.task_version_mismatch with input as _policy_input
-}
+} else := {"allow": false, "status_code": 403}
 
 # ---------------------------------------------------------------------------
 # The token
