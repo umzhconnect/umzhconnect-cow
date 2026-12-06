@@ -27,8 +27,7 @@
 # rules 2 and 6 were removed in #7.
 #
 # Naming: this package isn't exposed outside the cluster, so it uses no `_`
-# prefix.  The backend credential is protected by fhir_fetch and system.rego, not
-# by a name (opa/README.md).
+# prefix.
 # =============================================================================
 
 package umzh.authz
@@ -54,8 +53,8 @@ import rego.v1
 #   "scope": "system/Patient.rs system/ServiceRequest.rs ...",
 #   "context": "ServiceRequest/ReferralOrthopedicSurgery"   # the token's one context, "" if none
 # }
-# The last three come from the token.  The FHIR server OPA reads from, and its
-# credential, are never input: see the backend configuration below.
+# The last three come from the token.  The FHIR server OPA reads from is never
+# input: see the backend configuration below.
 # ---------------------------------------------------------------------------
 
 # Default deny
@@ -172,31 +171,21 @@ includes_permitted if {
 # Backend configuration — this OPA instance's own, never the caller's
 # ==========================================================================
 
-# The FHIR server OPA reads Consent / Task / ServiceRequest from.  The per-instance
-# data document (opa-config.json) sets it.  A non-empty FHIR_BASE in the OPA
-# process environment overrides it, so a party can point the same policies and
-# config at another (e.g. cluster-external) backend without editing that file.
-fhir_base := base if {
-	base := object.get(opa.runtime().env, "FHIR_BASE", "")
-	base != ""
-} else := data.config.fhir_base
+# The FHIR server OPA reads Consent / Task / ServiceRequest from: the
+# clinical-orders proxy, like the gateway.  The proxy's PROXY_* settings choose
+# the backend and add its credential, so OPA holds no secret.  Set by the data
+# document (opa-config.json; the opa-config ConfigMap in k8s), never the input.
+default fhir_base := ""
 
-# GET <url> on the FHIR server and return the response.  The request carries
-# Authorization when FHIR_BACKEND_AUTHORIZATION is set in the OPA process
-# environment, e.g. "Basic <base64(user:pass)>"; unset or empty ⇒ no header.
-# The credential is read only here and never returned: no rule holds it, and the
-# request that carries it is never a result (opa/README.md explains why).
+fhir_base := data.config.fhir_base
+
+# GET <url> on the FHIR server and return the response.
 fhir_fetch(url) := http.send({
 	"method": "GET",
 	"url": url,
-	"headers": object.union({"Accept": "application/fhir+json"}, backend_authorization(url)),
+	"headers": {"Accept": "application/fhir+json"},
 	"force_json_decode": true,
 })
-
-backend_authorization(_) := {"Authorization": auth} if {
-	auth := object.get(opa.runtime().env, "FHIR_BACKEND_AUTHORIZATION", "")
-	auth != ""
-} else := {}
 
 # ==========================================================================
 # Rule 1a: Task search — require system/Task.s

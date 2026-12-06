@@ -1,5 +1,5 @@
 {
   "config": {
-    "fhir_base": "http://hapi-fhir:8080/fhir/clinical-orders"
+    "fhir_base": "http://clinical-orders-fhir:8080/fhir"
   }
 }

@@ -308,26 +308,12 @@ test_3_include_denied_without_id if {
 }
 
 # ============================================================================
-# Backend configuration — fhir_base and the optional backend credential come
-# from OPA's own data document and environment, never from the input.
+# Backend configuration — fhir_base comes from OPA's own data document, never
+# from the input.
 # ============================================================================
 
-# Default: no FHIR_BASE env → fhir_base comes from the opa-config.json data doc.
 test_fhir_base_from_data_config if {
-	data.umzh.authz.fhir_base == "http://cfg/fhir/clinical-orders" with opa.runtime as {"env": {}}
-		with data.config as {"fhir_base": "http://cfg/fhir/clinical-orders"}
-}
-
-# A non-empty FHIR_BASE env overrides the data document (external-backend case).
-test_fhir_base_env_override_wins if {
-	data.umzh.authz.fhir_base == "https://external/fhir" with opa.runtime as {"env": {"FHIR_BASE": "https://external/fhir"}}
-		with data.config as {"fhir_base": "http://cfg/fhir/clinical-orders"}
-}
-
-# An empty FHIR_BASE env is ignored → falls back to the data document.
-test_fhir_base_empty_env_falls_back if {
-	data.umzh.authz.fhir_base == "http://cfg/fhir/clinical-orders" with opa.runtime as {"env": {"FHIR_BASE": ""}}
-		with data.config as {"fhir_base": "http://cfg/fhir/clinical-orders"}
+	data.umzh.authz.fhir_base == "http://cfg/fhir" with data.config as {"fhir_base": "http://cfg/fhir"}
 }
 
 # A caller can't choose the FHIR server: input.fhir_base is ignored.
@@ -346,67 +332,7 @@ mock_task_from_config(req) := {"status_code": 200, "body": {"requester": {"refer
 # No FHIR server configured → nothing is allowed, not even a rule that fetches nothing.
 test_denied_without_fhir_base if {
 	not data.umzh.authz.allow with input as req_in("GET", "Task", "", "system/Task.s", org_a, "")
-		with opa.runtime as {"env": {}}
 		with data.config as {}
-}
-
-# The optional backend credential. Mocks assert on req.headers.
-
-# Task-fetch mock that ALSO requires the configured Authorization header.
-mock_task_a_auth(req) := {"status_code": 200, "body": {"requester": {"reference": org_a}}} if {
-	contains(req.url, "/Task/")
-	req.headers.Authorization == "Basic dGVzdDp0ZXN0"
-}
-
-# Task-fetch mock that requires NO Authorization header.
-mock_task_a_noauth(req) := {"status_code": 200, "body": {"requester": {"reference": org_a}}} if {
-	contains(req.url, "/Task/")
-	not req.headers.Authorization
-}
-
-test_backend_auth_attached_when_set if {
-	data.umzh.authz.allow with input as req_in("GET", "Task", "t1", "system/Task.r", org_a, "")
-		with opa.runtime as {"env": {"FHIR_BACKEND_AUTHORIZATION": "Basic dGVzdDp0ZXN0"}}
-		with http.send as mock_task_a_auth
-}
-
-test_backend_auth_absent_when_unset if {
-	every env in [{}, {"FHIR_BACKEND_AUTHORIZATION": ""}] {
-		data.umzh.authz.allow with input as req_in("GET", "Task", "t1", "system/Task.r", org_a, "")
-			with opa.runtime as {"env": env}
-			with http.send as mock_task_a_noauth
-	}
-}
-
-# The input can't set the credential either.
-test_backend_auth_not_from_input if {
-	data.umzh.authz.allow with input as object.union(
-		req_in("GET", "Task", "t1", "system/Task.r", org_a, ""),
-		{"fhir_authorization": "Basic dGVzdDp0ZXN0"},
-	)
-		with opa.runtime as {"env": {}}
-		with http.send as mock_task_a_noauth
-}
-
-# No rule in either package holds the credential, so OPA's data API can't return
-# it: GET /v1/data/umzh/authz evaluates every rule, but no function.  (system.rego
-# closes that path too; this guards the policy should --authorization be off.)
-test_backend_auth_in_no_rule if {
-	doc := data.umzh.authz with input as req_in("GET", "Task", "t1", "system/Task.r", org_a, "")
-		with opa.runtime as {"env": {"FHIR_BACKEND_AUTHORIZATION": "Basic c2VjcmV0"}}
-		with http.send as mock_task_a_auth
-	not contains(json.marshal(doc), "c2VjcmV0")
-}
-
-# Nor does any function return it: the query API can call functions, and
-# fhir_fetch hands back the response, never the request that carries the header.
-# The mock echoes nothing of the request.
-test_backend_auth_not_returned_by_fhir_fetch if {
-	resp := data.umzh.authz.fhir_fetch("http://hapi/fhir/Task/t1")
-		with opa.runtime as {"env": {"FHIR_BACKEND_AUTHORIZATION": "Basic dGVzdDp0ZXN0"}}
-		with http.send as mock_task_a_auth
-	resp.status_code == 200
-	not contains(json.marshal(resp), "dGVzdDp0ZXN0")
 }
 
 # ============================================================================
@@ -886,6 +812,5 @@ test_5_metadata_only_get if {
 test_version_mismatch_needs_admissible if {
 	not data.umzh.authz.task_version_mismatch with input as object.union(update_in(stored_task), {"header_if_match": `W/"2"`})
 		with http.send as mock_task_a
-		with opa.runtime as {"env": {}}
 		with data.config as {}
 }

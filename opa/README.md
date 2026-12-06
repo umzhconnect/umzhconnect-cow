@@ -3,7 +3,7 @@
 | Here (party-local) | What |
 |---|---|
 | `policies/` | The rego **policies** — party-local hard copies (`gateway.rego`, `main.rego`, and `system.rego`, which gates OPA's own API). Bind-mounted into the `opa` container at `/policies` (compose) / generated into the `opa-policies` ConfigMap (k8s). |
-| `opa-config.json` | The party's OPA **data document** — just `fhir_base` (the base HAPI's `clinical-orders` partition). Static; mounted at `/config/opa-config.json`. **Compose only** — k8s uses its own `opa-config` ConfigMap (different HAPI address). |
+| `opa-config.json` | The party's OPA **data document** — just `fhir_base` (the clinical-orders proxy). Static; mounted at `/config/opa-config.json`. **Compose only** — k8s uses its own `opa-config` ConfigMap (different HAPI address). |
 | `opa.yaml`, `ns.yaml`, `kustomization.yaml` | k8s Deployment + Service + `opa-config` ConfigMap, the `opa` **namespace**, and the kustomize entrypoint. |
 | `ingress.yaml` | Ingress exposing **only the gateway adapter decision entrypoint** (`/v1/data/umzh/authz/gateway`) so an external consumer (e.g. MuleSoft) can query decisions. |
 
@@ -60,9 +60,8 @@ depth. It denies what it can't interpret instead of guessing:
 
 `main.rego` rules 1b/1d/4/4b call `http.send` back to the FHIR server
 (`fhir_base`) to read the live Task / Consent / ServiceRequest that the decision
-depends on. `main.rego` reads `fhir_base` and the optional backend credential from
-OPA's own configuration (see below), never from the input, so whoever calls it can't
-choose the server or the credential. With no `fhir_base` configured, it allows
+depends on. `main.rego` reads `fhir_base` from OPA's own data document (see below),
+never from the input, so whoever calls it can't choose the server. With no `fhir_base` configured, it allows
 nothing.
 
 ## Rules (`main.rego`)
@@ -101,30 +100,16 @@ A token carries its context in the `authorization_details` claim: none or severa
 denies every context-gated request. The comment at the top of `main.rego` shows the
 input `gateway.rego` hands it.
 
-## Optional backend auth (OPA → FHIR server)
+## OPA's FHIR server (`fhir_base`)
 
-OPA queries the FHIR server **directly** (`fhir_base`, the base HAPI), not through
-the clinical-orders proxy — so the proxy's `PROXY_BACKEND_AUTHORIZATION` does not
-cover OPA's calls. If that FHIR server requires credentials, set
-`FHIR_BACKEND_AUTHORIZATION` to the full `Authorization` header value
-(`Basic <base64(user:pass)>`); OPA then attaches it to its `http.send` fetches.
-Empty (the default) sends no such header — unchanged behaviour.
-
-**It does NOT go in `opa-config.json`.** That file is committed and holds only the
-non-secret `fhir_base`; a credential there would be a secret in git. Instead
-`main.rego` reads it from the OPA **process environment** via
-`opa.runtime().env.FHIR_BACKEND_AUTHORIZATION`, inside `fhir_fetch`, and adds it
-to the headers only when non-empty. `fhir_fetch` sends the request and returns the
-response, so the credential is the value of no rule (OPA's data API returns every
-rule's value, `GET /v1/data/umzh/authz/...`) and the result of no function (the
-query API can call any function). That alone doesn't keep it secret: an
-`?explain=full` trace shows the values bound during evaluation, and `/v1/query`
-can read `opa.runtime().env` directly. [OPA's API authorization](#opas-api-authorization-systemrego)
-closes both. Inject it at runtime — compose
-`environment:` (from `.env`) or, in k8s, a Secret on the OPA Deployment. (This is why the value can't live in the data
-document: the `openpolicyagent/opa` image is distroless — no shell/`envsubst` — so
-env-based config must be read through `opa.runtime().env`, not rendered into a
-file.)
+OPA reads through the clinical-orders proxy, like the gateway:
+`http://clinical-orders-fhir:8080/fhir` in compose, the `clinical-orders-fhir`
+Service in k8s. The proxy's `PROXY_*` settings (backend, partition, TLS and
+`PROXY_BACKEND_AUTHORIZATION`) so cover OPA's reads too: to point OPA at another FHIR
+server, or give it a credential, configure the proxy. OPA holds no secret. OPA's
+fetches carry no `Authorization` of their own, so a backend that needs credentials
+needs `PROXY_BACKEND_AUTHORIZATION` set; the proxy's pass-through mode, which forwards
+the caller's own header, gives OPA nothing to forward.
 
 ## OPA's API authorization (`system.rego`)
 
@@ -139,10 +124,9 @@ is an allow-list, and everything else gets a `401`:
 | `GET /health` | probes and `tests/scripts/wait-for-services.sh` |
 
 A decision call may carry `?pretty` and no other query parameter. That refuses
-`?explain` and `?instrument`, whose traces would show the FHIR data OPA fetched and
-`FHIR_BACKEND_AUTHORIZATION`.
-Everything else is refused too: `/v1/query` and `/v1/compile` (any Rego, including
-`opa.runtime().env`), `/v1/policies` and data writes (replacing the policy), other
+`?explain` and `?instrument`, whose traces would show the FHIR data OPA fetched.
+Everything else is refused too: `/v1/query` and `/v1/compile` (any Rego, including an
+`http.send` to the FHIR server), `/v1/policies` and data writes (replacing the policy), other
 documents and other methods. This holds for in-cluster callers too, which the
 ingress's path scoping doesn't cover.
 
@@ -153,26 +137,7 @@ To open another endpoint, add it to `system.rego` and its tests
 (`tests/opa/system_authz_test.rego`).
 
 **Still open:** OPA decision logging, if enabled with `nd_builtin_cache`, records
-`http.send` requests, headers included. Leave that off, or mask the headers.
-
-## Overriding `fhir_base` (point OPA at a different backend)
-
-By default `fhir_base` comes from the committed `opa-config.json` data document (the
-bundled base HAPI's `clinical-orders` partition). A party running this **same**
-policy + config bundle against a **different** FHIR backend — e.g. a cluster-
-external, commercial FHIR server — can override it **without editing** the committed
-config by setting the `FHIR_BASE` **process environment** variable:
-
-- compose: `OPA_FHIR_BASE` in `.env` (mapped to the container's `FHIR_BASE`);
-- k8s: uncomment the `FHIR_BASE` env on the OPA Deployment in `opa.yaml`.
-
-`main.rego` resolves it as **env wins when set & non-empty, else the data
-document** (`opa.runtime().env.FHIR_BASE` → `data.config.fhir_base`). This mirrors
-the `FHIR_BACKEND_AUTHORIZATION` mechanism above (same distroless-image reason: env
-config must be read through `opa.runtime().env`, not rendered into a file) and pairs
-naturally with the clinical-orders proxy's `PROXY_*` external-backend knobs. Leave it
-unset for the bundled HAPI. It is **never** taken from the caller — only the process
-environment or the committed data document.
+`http.send` responses: the FHIR data OPA fetched. Leave that off.
 
 ## Kubernetes
 
@@ -187,18 +152,10 @@ at `opa.opa.svc.cluster.local:8181` — set that as `OPA_URL` in the
 `apisix-gateway-config` ConfigMap), the generated `opa-policies` ConfigMap (the
 shared `policies/*.rego`, mounted at `/policies`), and the `opa-config` ConfigMap.
 
-**OPA talks to HAPI directly, not the clinical-orders proxy.** `fhir_base` in the
-k8s `opa-config` points cross-namespace at the base HAPI's partition
-(`hapi-fhir.hapi-fhir.svc.cluster.local:8080/fhir/clinical-orders`). OPA is
-an internal consumer of the source of truth: it uses the explicit partition path
-and skips the outward proxy's partition-hiding / self-link rewriting (irrelevant to
-policy) and its extra hop on the hot path. This is why `fhir_base` is a
-k8s-specific ConfigMap (the HAPI address differs from compose) while the *policies*
-stay shared.
-
-To enable optional backend auth, create the `opa-backend-fhir-auth` Secret (key
-`authorization`); the Deployment reads it as `FHIR_BACKEND_AUTHORIZATION` with
-`optional: true`, so it's a no-op when the Secret is absent.
+`fhir_base` in the k8s `opa-config` points cross-namespace at the clinical-orders
+proxy (`clinical-orders-fhir.clinical-orders.svc.cluster.local:8080/fhir`). This is
+why `fhir_base` is a k8s-specific ConfigMap (the address differs from compose) while
+the *policies* stay shared.
 
 ### External access (e.g. MuleSoft) — `ingress.yaml`
 
@@ -262,8 +219,5 @@ test_1b_read_allowed_requester_match if {
 }
 ```
 
-The backend-auth tests go one level deeper: they set the OPA environment with
-`with opa.runtime as {...}`, and their mocks assert on `req.headers.Authorization`,
-proving the credential reaches the actual `http.send` request, isn't taken from the
-input, and is held by no rule. `tests/opa/data.json` stands in for
-`opa-config.json`, so every test has a `fhir_base`.
+`tests/opa/data.json` stands in for `opa-config.json`, so every test has a
+`fhir_base`.

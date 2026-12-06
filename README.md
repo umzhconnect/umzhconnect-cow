@@ -100,8 +100,9 @@ requires credentials (e.g. a commercial server behind the proxy), set
 `Basic <base64(user:pass)>` — and the clinical-orders proxy injects it on the
 upstream request, overwriting the caller's own `Authorization` (which it does not
 forward to the backend). Empty (the default) disables it: the caller's header
-passes through untouched. It's a `PROXY_*` env (`.env`/compose) or Deployment env
-(k8s, ideally from a Secret).
+passes through untouched. OPA reads through the same proxy and sends no
+`Authorization` of its own, so a backend that needs credentials needs this set.
+It's a `PROXY_*` env (`.env`/compose) or Deployment env (k8s, ideally from a Secret).
 
 ```bash
 curl http://localhost:9091/fhir/Task                 # this party's clinical-orders
@@ -258,8 +259,7 @@ internal proxy is involved.
   runs the k8s gateway's standalone config from `clinical-orders/apisix/`. The
   internal gateway and the old `nginx-proxy` self-link rewriter have been removed
   (the per-partition proxies self-rewrite); OPA's `fhir_base`
-  (`opa/opa-config.json`) now points at the base HAPI's `clinical-orders`
-  partition directly.
+  (`opa/opa-config.json`) points at the `clinical-orders-fhir` proxy too.
 - **No central `config/`.** Env-specific config is rendered per service (nginx
   images self-render their templates). OPA loads a static data document
   (`opa/opa-config.json`) — no render step.

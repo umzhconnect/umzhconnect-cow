@@ -26,7 +26,7 @@ test_health_allowed if {
 }
 
 # explain/instrument return a trace with the values bound during evaluation,
-# FHIR_BACKEND_AUTHORIZATION among them.
+# the FHIR data OPA fetched among them.
 test_trace_params_denied if {
 	every name in ["explain", "instrument", "provenance", "metrics", "strict-builtin-errors"] {
 		not _allowed("POST", "/v1/data/umzh/authz/gateway/decision", {name: ["full"]})
