@@ -185,7 +185,7 @@ mock_not_found(_) := {"status_code": 404, "body": {}}
 req_in(method, rtype, rid, scope, org, ctx) := {
 	"method": method,
 	"path": type_path(rtype, rid),
-	"query_params": [],
+	"query": {},
 	"organization_reference": org,
 	"scope": scope,
 	"context": ctx,
@@ -196,18 +196,18 @@ type_path(rtype, "") := sprintf("/fhir/%s", [rtype])
 type_path(rtype, rid) := sprintf("/fhir/%s/%s", [rtype, rid]) if rid != ""
 
 # The query parameters of a search: _id when rid isn't "", then the extras.
-search_params(rid, extra) := array.concat([{"_id": rid} | rid != ""], extra)
+search_params(rid, extra) := object.union({"_id": [rid] | rid != ""}, extra)
 
 # GET /fhir/Task?_id=<rid>&_include=..., or without _id when rid is "".
 task_include_in(rid, includes, ctx) := object.union(req_in("GET", "Task", rid, "system/Task.rs", org_a, ctx), {
 	"path": "/fhir/Task",
-	"query_params": search_params(rid, [{"_include": value} | some value in includes]),
+	"query": search_params(rid, {"_include": includes | count(includes) > 0}),
 })
 
 # GET /fhir/<rtype>?_id=<rid>.
 search_in(rtype, rid, scope, ctx) := object.union(req_in("GET", rtype, rid, scope, org_a, ctx), {
 	"path": sprintf("/fhir/%s", [rtype]),
-	"query_params": search_params(rid, []),
+	"query": search_params(rid, {}),
 })
 
 # A Task create with the given body.
@@ -303,7 +303,7 @@ test_1b_include_denied_on_read if {
 test_3_include_denied_without_id if {
 	not data.umzh.authz.allow with input as object.union(
 		req_in("GET", "Questionnaire", "", "system/Questionnaire.s", org_a, ""),
-		{"query_params": [{"_include": "Questionnaire:x"}]},
+		{"query": {"_include": ["Questionnaire:x"]}},
 	)
 }
 
@@ -703,7 +703,7 @@ test_4b_task_input_not_in_graph if {
 # Rule 5 — metadata (always)
 # ============================================================================
 test_5_metadata_allowed if {
-	data.umzh.authz.allow with input as {"method": "GET", "path": "/fhir/metadata", "query_params": [], "organization_reference": "", "scope": "", "context": ""}
+	data.umzh.authz.allow with input as {"method": "GET", "path": "/fhir/metadata", "query": {}, "organization_reference": "", "scope": "", "context": ""}
 }
 
 # ============================================================================
@@ -752,26 +752,25 @@ test_4_denied_without_usable_context if {
 	}
 }
 
-# query_params is optional: no entry means no _include.
-# query_params is optional and defaults to [].
-test_query_params_default_empty if {
-	data.umzh.authz.allow with input as object.remove(req_in("GET", "Task", "", "system/Task.s", org_a, ""), ["query_params"])
+# query is optional and defaults to {}: no entry means no _include.
+test_query_default_empty if {
+	data.umzh.authz.allow with input as object.remove(req_in("GET", "Task", "", "system/Task.s", org_a, ""), ["query"])
 }
 
 # null is the adapter's "couldn't parse": a GET search depends on its query
 # parameters, so it's denied; a read names its resource in the path, and a write's
 # query decides nothing, so they're still decided.
-test_null_query_params_denies_only_get_search if {
-	not data.umzh.authz.allow with input as object.union(req_in("GET", "Task", "", "system/Task.s", org_a, ""), {"query_params": null})
-	data.umzh.authz.allow with input as object.union(req_in("GET", "Task", "t1", "system/Task.r", org_a, ""), {"query_params": null})
+test_null_query_denies_only_get_search if {
+	not data.umzh.authz.allow with input as object.union(req_in("GET", "Task", "", "system/Task.s", org_a, ""), {"query": null})
+	data.umzh.authz.allow with input as object.union(req_in("GET", "Task", "t1", "system/Task.r", org_a, ""), {"query": null})
 		with http.send as mock_task_a
-	data.umzh.authz.allow with input as object.union(create_in(new_task), {"query_params": null})
+	data.umzh.authz.allow with input as object.union(create_in(new_task), {"query": null})
 }
 
-# query_params must be a list of {name: value} entries.
-test_get_search_query_params_not_a_list_denied if {
-	every query_params in [{"_id": "t1"}, "_id=t1", null, ["_id=t1"]] {
-		not data.umzh.authz.allow with input as object.union(search_in("Task", "t1", "system/Task.s", ""), {"query_params": query_params})
+# query must be {name: [values]}.
+test_get_search_query_not_values_by_name_denied if {
+	every query in [{"_id": "t1"}, "_id=t1", null, ["_id=t1"]] {
+		not data.umzh.authz.allow with input as object.union(search_in("Task", "t1", "system/Task.s", ""), {"query": query})
 			with http.send as mock_task_a
 	}
 }
@@ -780,7 +779,7 @@ test_get_search_query_params_not_a_list_denied if {
 test_get_search_with_two_ids_denied if {
 	data.umzh.authz.allow with input as search_in("Task", "t1", "system/Task.s", "")
 		with http.send as mock_task_a
-	not data.umzh.authz.allow with input as object.union(search_in("Task", "t1", "system/Task.s", ""), {"query_params": [{"_id": "t1"}, {"_id": "t2"}]})
+	not data.umzh.authz.allow with input as object.union(search_in("Task", "t1", "system/Task.s", ""), {"query": {"_id": ["t1", "t2"]}})
 		with http.send as mock_task_a
 }
 
@@ -855,10 +854,10 @@ test_same_id_read_needs_r_search_needs_s if {
 # ============================================================================
 test_resource_from_path_and_id if {
 	data.umzh.authz.requested_ref == "Patient/p1" with input as {"method": "GET", "path": "/fhir/Patient/p1"}
-	data.umzh.authz.requested_ref == "Patient/p1" with input as {"method": "GET", "path": "/fhir/Patient", "query_params": [{"_id": "p1"}]}
+	data.umzh.authz.requested_ref == "Patient/p1" with input as {"method": "GET", "path": "/fhir/Patient", "query": {"_id": ["p1"]}}
 	data.umzh.authz.resource_id == "" with input as {"method": "GET", "path": "/fhir/Patient"}
 	# Two _id values name no single resource (and the search is denied).
-	data.umzh.authz.resource_id == "" with input as {"method": "GET", "path": "/fhir/Patient", "query_params": [{"_id": "p1"}, {"_id": "p2"}]}
+	data.umzh.authz.resource_id == "" with input as {"method": "GET", "path": "/fhir/Patient", "query": {"_id": ["p1", "p2"]}}
 }
 
 # An id in the input is ignored: only the path and _id name the resource.
@@ -879,7 +878,7 @@ test_deeper_path_denied if {
 # Rule 5 is the CapabilityStatement read, not every method on its path.
 test_5_metadata_only_get if {
 	every method in ["POST", "PUT", "DELETE"] {
-		not data.umzh.authz.allow with input as {"method": method, "path": "/fhir/metadata", "query_params": [], "organization_reference": "", "scope": "", "context": ""}
+		not data.umzh.authz.allow with input as {"method": method, "path": "/fhir/metadata", "query": {}, "organization_reference": "", "scope": "", "context": ""}
 	}
 }
 

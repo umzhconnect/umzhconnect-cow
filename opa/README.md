@@ -98,16 +98,8 @@ is left out: the Placer fills it, so it mustn't decide what the Placer can read.
 Consent and ServiceRequest are re-read live on every request (not cached), so
 revocation, expiry and a ServiceRequest leaving `active` take effect immediately.
 A token carries its context in the `authorization_details` claim: none or several
-denies every context-gated request. `gateway.rego` hands `main.rego` a flat input:
-the token's `organization_reference`, `scope` and one `context` (`""` for none or
-several) next to the request's fields, the query parameters as `query_params` (one
-`{name: value}` entry per value, defaulting to `[]`; `null` when the query string
-didn't parse, which denies a GET search) and the `If-Match` header as
-`header_if_match`. The input names no resource type, id or read/search flag:
-`main.rego` works them out from `path` and `_id`. `/fhir/<type>` is a search (`s`
-scope), its id if any from `_id`; `/fhir/<type>/<id>` is a read (`r` scope). Method
-and id alone can't tell them apart: `GET /fhir/Task/t1` and `GET /fhir/Task?_id=t1`
-both name `Task/t1`. The comment at the top of `main.rego` shows the full input.
+denies every context-gated request. The comment at the top of `main.rego` shows the
+input `gateway.rego` hands it.
 
 ## Optional backend auth (OPA → FHIR server)
 
@@ -254,7 +246,7 @@ Two test files under `tests/opa/`:
 | File | Package | Covers |
 |---|---|---|
 | `main_test.rego` | `umzh.authz_test` | every rule and its branches (scope present/absent, org match/mismatch, consent active/expired/missing, resource in/out of graph); how the resource type, id and read/search come from `path` and `_id`, and the denial of deeper paths and unusable query parameters; plus the backend configuration (`fhir_base`, and the backend-auth header attached when set, absent when unset, and held by no rule) |
-| `adapter_test.rego` | `umzh.authz.gateway_test` | `gateway.rego`'s mapping of the request into `main.rego`'s flat input: the raw `query_string` into `query_params` (`null` when it doesn't parse), the token's claims and one context, `If-Match`; the explicit denial without a bearer token; and decisions through the real `main.rego` |
+| `adapter_test.rego` | `umzh.authz.gateway_test` | `gateway.rego`'s mapping of the request into `main.rego`'s flat input: the raw `query_string` into `query` (`null` when it doesn't parse), the token's claims and one context, `If-Match`; the explicit denial without a bearer token; and decisions through the real `main.rego` |
 
 **How the mocking works.** `main_test.rego` defines an input builder `req_in(method,
 type, id, scope, org, ctx)` that produces the exact input shape `main.rego`

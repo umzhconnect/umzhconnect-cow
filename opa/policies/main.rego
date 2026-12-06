@@ -43,14 +43,12 @@ import rego.v1
 #   "method": "GET",
 #   "path": "/fhir/ServiceRequest",                 # the resource type, and the id
 #                                                   # for a read; see below
-#   "query_params": [                               # optional, defaults to []; null
+#   "query": {                                      # optional, defaults to {}; null
 #                                                   # (unparsable) denies a GET search
-#     {"_id": "ReferralOrthopedicSurgery"},         # one parameter per entry, in any
-#     {"_include": "ServiceRequest:subject"},       # order; a repeated one is several
-#     {"_include": "ServiceRequest:requester"},     # entries
-#     {"_include:iterate": "PractitionerRole:practitioner"},
-#     {"_include:iterate": "DiagnosticReport:result"}
-#   ],
+#     "_id": ["ReferralOrthopedicSurgery"],         # each parameter's values
+#     "_include": ["ServiceRequest:subject", "ServiceRequest:requester"],
+#     "_include:iterate": ["PractitionerRole:practitioner", "DiagnosticReport:result"]
+#   },
 #   "body": {},                                     # a write's parsed body
 #   "header_if_match": "",                          # the If-Match header, "" if none
 #   "organization_reference": "https://registry.example.org/fhir/Organization/HospitalF",
@@ -74,7 +72,7 @@ allow if {
 # nothing is allowed, not even the rules that fetch nothing.
 admissible if {
 	fhir_base != ""
-	query_params_usable
+	query_usable
 	includes_permitted
 	valid_id
 }
@@ -110,7 +108,7 @@ resource_id := path_parts[1] if instance_level
 
 resource_id := id if {
 	type_level
-	[id] := [value | some param in query_params; some key, value in param; key == "_id"]
+	[id] := query._id
 }
 
 # The resource this request names, e.g. "Patient/123".
@@ -133,32 +131,32 @@ read_action := "s" if get_search
 
 read_action := "r" if get_read
 
-# The query parameters, [] when the input has none.  The adapter sends null for a
-# query string it couldn't parse.
-query_params := object.get(input, "query_params", [])
+# The query, {name: [values]}, {} when the input has none.  The adapter sends null
+# for a query string it couldn't parse.
+query := object.get(input, "query", {})
 
-# A GET search's decision depends on its query parameters: _id names the resource,
-# and the _include values are checked.  So it needs them as a list of {name: value}
-# entries, with at most one _id: the FHIR server ANDs a repeated _id, and OPA would
-# have to pick one.  null, the adapter's "couldn't parse", is no list, so it's
-# denied rather than read as "no parameters".  A read names its resource in the
-# path, and a write's query doesn't decide anything, so neither needs them.
-query_params_usable if not get_search
+# A GET search's decision depends on its query: _id names the resource, and the
+# _include values are checked.  So it needs the query as {name: [values]}, with at
+# most one _id: the FHIR server ANDs a repeated _id, and OPA would have to pick
+# one.  null, the adapter's "couldn't parse", is no object, so it's denied rather
+# than read as "no parameters".  A read names its resource in the path, and a
+# write's query doesn't decide anything, so neither needs it.
+query_usable if not get_search
 
-query_params_usable if {
+query_usable if {
 	get_search
-	is_array(query_params)
-	every param in query_params {
-		is_object(param)
+	is_object(query)
+	every values in query {
+		is_array(values)
 	}
-	count([param | some param in query_params; "_id" in object.keys(param)]) <= 1
+	count(object.get(query, "_id", [])) <= 1
 }
 
-# The _include and _include:iterate values among the query parameters.
+# The _include and _include:iterate values in the query.
 includes := [value |
-	some param in query_params
-	some key, value in param
+	some key, values in query
 	startswith(key, "_include")
+	some value in values
 ]
 
 # _include and _include:iterate only on a search by _id.  Without one, the search

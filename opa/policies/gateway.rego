@@ -138,20 +138,13 @@ _context := _contexts[0] if count(_contexts) == 1
 # The request
 # ---------------------------------------------------------------------------
 
-# The query, parsed here from the raw string: every value is an array, and a
-# repeated parameter keeps all its values.  Missing, not a string, or malformed
-# (bad percent-encoding, `;` as a separator) ⇒ undefined.
+# The query, parsed here from the raw string: {name: [values]}, so a repeated
+# parameter keeps all its values.  Missing, not a string, or malformed (bad
+# percent-encoding, `;` as a separator) ⇒ null: main.rego then denies a GET
+# search, which depends on it, rather than read it as "no parameters".
+default _query := null
+
 _query := urlquery.decode_object(input.request.query_string) if is_string(input.request.query_string)
-
-# Every query parameter as its own {name: value} entry: a repeated one is several
-# entries.  null when the query didn't parse: main.rego then denies a GET search,
-# which depends on them, rather than read it as "no parameters".
-default _query_params := null
-
-_query_params := [{key: value} |
-	some key, values in _query
-	some value in values
-] if is_object(_query)
 
 # The body of a write, in either form: the raw string the gateway forwards to the
 # FHIR server, or that same JSON as an object.  The gateway has already refused
@@ -176,7 +169,7 @@ _if_match := _header("if-match")
 _policy_input := {
 	"method":          object.get(input.request, "method", ""),
 	"path":            object.get(input.request, "path", ""),
-	"query_params":    _query_params,
+	"query":           _query,
 	"body":            _body,
 	"header_if_match": _if_match,
 
