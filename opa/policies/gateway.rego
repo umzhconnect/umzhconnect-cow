@@ -28,46 +28,12 @@ import rego.v1
 # Naming: the ingress publishes this package, so only its entrypoint, `decision`, is
 # public.  Everything else is `_`-prefixed.
 #
-# ── RESPONSIBILITIES (see BACKLOG.md) ───────────────────────────────────────
-# The API gateway in front of OPA (such as APISIX, MuleSoft or Kong) and OPA split
-# the work. OPA authorizes; it relies on the gateway for everything below and, apart
-# from the id syntax, does not check it again.
-#
-# The API gateway is responsible for:
-#   - Authentication. It validates the bearer token (signature, issuer, expiry)
-#     BEFORE calling OPA. _claims below does NOT verify the signature; it only
-#     reads the claims, so OPA decides on an already-authenticated token.
-#     OPA-side signature verification is a tracked improvement — see BACKLOG.md.
-#   - Allowlists. Only the operations, header parameters and query parameters the
-#     IG offers pass, everything else is refused: per route, the permitted methods
-#     and paths, query parameter names, _include and _include:iterate values, and
-#     headers. For example, an If-None-Exist header is refused (conditionalCreate
-#     is false), and so is any write but POST /fhir/Task or PUT /fhir/Task/<id>.
-#   - Sanity checks on header and query parameter values and on the body. For
-#     example, a resource id, in the path or in _id, matches FHIR id syntax
-#     ^[A-Za-z0-9.-]{1,64}$ (OPA builds its fetch URL from it, and checks it
-#     too), _id is single-valued, each header name appears once, and a write's
-#     body is application/fhir+json in UTF-8, the charset OPA reads it in.  A
-#     gateway that sends OPA the body as a parsed object must also refuse
-#     duplicate keys: its parser then decides which value OPA sees.
-#   - Scoping a Task search to the caller. On GET /fhir/Task it sets
-#     requester=<the token's organization_reference> on the query it forwards to
-#     the FHIR server, replacing any requester the client sent. OPA only decides
-#     whether the search may run; without this, it returns every Task.
-#   - Forwarding to OPA exactly what it forwards to the FHIR server: the raw query
-#     string ("" if none) byte for byte, the If-Match header and the body (as the
-#     raw string or as the same JSON object). OPA
-#     reads _id and the _include values from that query string, and its decision
-#     only holds for what it was sent. (The requester filter above is the one
-#     addition, made after OPA's decision.)
-#
-# OPA is responsible for:
-#   - The authorization decision: SMART scopes, the caller's organization, the
-#     token's context and the Consent / context graph (main.rego).
-#   - Interpreting the request it is sent, and denying what it can't interpret: a
-#     request without a bearer token, a path deeper than /fhir/<type>/<id>, an id
-#     outside FHIR id syntax, and a GET search whose query string is missing or
-#     malformed, or names _id more than once.
+# Responsibilities: OPA authorizes.  The API gateway in front of it (APISIX,
+# MuleSoft, Kong, ...) authenticates the token, enforces the IG's allowlists,
+# refuses malformed requests and limits a Task search to the caller.
+# opa/README.md, "What each layer checks", lists exactly what the gateway must do
+# and what OPA denies itself.  _claims below does NOT verify the token's
+# signature (see BACKLOG.md).
 # ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------

@@ -8,7 +8,8 @@
 # Why: OPA's API can do much more than answer decisions.  With it open, anyone who
 # reaches OPA could
 #   * add ?explain=full to a decision and read the trace, which shows the values
-#     OPA bound while evaluating, FHIR_BACKEND_AUTHORIZATION included;
+#     OPA bound while evaluating: the FHIR data it fetched, and
+#     FHIR_BACKEND_AUTHORIZATION;
 #   * evaluate any Rego through /v1/query or /v1/compile, opa.runtime().env too;
 #   * replace the policies or the data document (PUT /v1/policies, /v1/data).
 #

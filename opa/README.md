@@ -45,7 +45,7 @@ request's shape, and OPA relies on that. It must do these, because OPA doesn't:
 |---|---|---|
 | Authenticate the bearer token (signature, issuer, expiry) | OPA only decodes the claims | `openid-connect` |
 | Refuse an `If-None-Exist` header | The IG's `conditionalCreate` is false, and HAPI would answer with the match, whoever owns it | `umzh-capability-guard` → `400` |
-| Allow only the IG's operations, query parameters, `_include` / `_include:iterate` values and headers, per route | Everything else is refused at the edge; for example, any write but `POST /fhir/Task` or `PUT /fhir/Task/{id}` (HAPI ignores `If-Match` on a conditional `PUT /Task?_id={id}`) | Routes → `404`; `umzh-capability-guard` → `400` |
+| Allow only the IG's operations, query parameters, `_include` / `_include:iterate` values and headers, per route | Everything else is refused at the edge; for example, any write but `POST /fhir/Task` or `PUT /fhir/Task/{id}` (HAPI ignores `If-Match` on a conditional `PUT /Task?_id={id}`). On MuleSoft, declaring the headers in the OAS isn't enough unless strict header validation is on: check that undeclared headers are rejected | Routes → `404`; `umzh-capability-guard` → `400` |
 | Refuse a resource id outside `^[A-Za-z0-9.-]{1,64}$`, in the path or in `_id`, and a repeated `_id` | OPA builds its fetch URL from the id. Anything else can mean one resource to OPA's fetch and another to HAPI's search: `good#/QuestionnaireResponse/victim` is `good` to OPA | `_id`: `umzh-capability-guard` → `400`. Path: routes → `404` |
 | On `GET /fhir/Task`, set `requester=<the token's organization_reference>` on the query it forwards to the FHIR server, replacing any the client sent | Rule 1a only decides whether the search may run; this filter limits it to the caller's own Tasks. Without it, the search returns every Task | `umzh-task-requester-inject` |
 | Refuse a write body that isn't `application/fhir+json` in UTF-8; if it sends OPA a parsed object rather than the raw string, also one with duplicate keys | OPA reads the body as UTF-8, and the FHIR server could decode another charset differently. Given the raw string, OPA and HAPI both keep the last value of a repeated key (`fulfiller.hurl` pins that); given a parsed object, the gateway's parser decides which value OPA sees | `umzh-capability-guard` on the write routes sends the raw string: wrong `Content-Type` or charset → `415`, over 1 MB → `400`. A body OPA can't read is denied (`403`) |
@@ -139,7 +139,8 @@ is an allow-list, and everything else gets a `401`:
 | `GET /health` | probes and `tests/scripts/wait-for-services.sh` |
 
 A decision call may carry `?pretty` and no other query parameter. That refuses
-`?explain` and `?instrument`, whose traces would show `FHIR_BACKEND_AUTHORIZATION`.
+`?explain` and `?instrument`, whose traces would show the FHIR data OPA fetched and
+`FHIR_BACKEND_AUTHORIZATION`.
 Everything else is refused too: `/v1/query` and `/v1/compile` (any Rego, including
 `opa.runtime().env`), `/v1/policies` and data writes (replacing the policy), other
 documents and other methods. This holds for in-cluster callers too, which the

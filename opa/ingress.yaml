@@ -2,25 +2,12 @@
 # opa-ingress — exposes OPA so an EXTERNAL integration platform (MuleSoft) can
 # query authorization decisions.
 #
-# ⚠️  SECURITY: OPA's REST API is powerful. The full API also allows WRITING data
-# and policies (PUT /v1/policies, PUT/PATCH /v1/data, /v1/compile, /v1/query),
-# so it must NOT be exposed wholesale. This ingress therefore publishes ONLY the
-# gateway ADAPTER decision entrypoint — /v1/data/umzh/authz/gateway — so external
-# consumers can POST a decision query (request + bearer) but cannot reach policy/
-# data management, other packages, OR the core /v1/data/umzh/authz/allow (which
-# trusts its input's token: a caller could claim any org, scope or context — see
-# requests/README).
-#
-# This is EDGE scoping. Behind it, OPA runs with --authorization=basic and
-# policies/system.rego allows only POST to the decision path, with no ?explain
-# (whose trace would show the backend credential), so other verbs and query
-# parameters under this prefix get a 401. Neither is authentication: OPA still
-# answers whoever reaches it. So in front of this you MUST also:
-#   • terminate at the WAF / MuleSoft with the platform authenticated (mTLS or a
-#     gateway credential); and/or
-#   • enable OPA's `--authentication` (plus an identity check in system.rego)
-#     if OPA may be reached by anything but the trusted platform.
-# Keep the base HAPI and the rest of OPA's API off the public internet.
+# It publishes ONLY the gateway adapter's decision path,
+# /v1/data/umzh/authz/gateway: not the core /v1/data/umzh/authz/allow, which
+# trusts the token claims in its input, and not OPA's data and policy management.
+# Behind it, system.rego refuses everything but a POST decision without ?explain.
+# Neither authenticates the caller: put the platform's authentication in front
+# (mTLS or a gateway credential at the WAF). See opa/README.md, "External access".
 # =============================================================================
 apiVersion: networking.k8s.io/v1
 kind: Ingress

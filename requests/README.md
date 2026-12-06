@@ -46,16 +46,11 @@ token and injects the backend address itself.
   `_id` twice. A Task write also sends `body`, either the raw request body as a
   string or the same JSON as an object, and any `if-match` header: OPA denies a
   write it can't read. Forward the same `If-Match` and the same body to the FHIR
-  server, after refusing anything but `application/fhir+json` in UTF-8: the decision
-  only holds for what OPA was sent. Send the raw body string if you can. If you send
-  a parsed object, also refuse duplicate keys, since your parser then decides which
-  value OPA sees.
-- **The consumer refuses what the IG doesn't offer.** OPA doesn't check these, so they
-  must stop at the consumer: an `If-None-Exist` header (never pass it to the FHIR
-  server), a write anywhere but `POST /fhir/Task` or `PUT /fhir/Task/{id}`, and a
-  resource id outside `^[A-Za-z0-9.-]{1,64}$`, in the path or in `_id`. On
-  MuleSoft, declaring them in the OAS isn't enough unless strict header validation is
-  enabled, so check that undeclared headers are rejected.
+  server: the decision only holds for what OPA was sent.
+- **What the consumer checks itself.** OPA only authorizes. The consumer must
+  authenticate the token, enforce the IG's allowlists, refuse malformed requests and
+  limit a Task search to the caller, exactly as listed in
+  [`opa/README.md`, "What each layer checks"](../opa/README.md#what-each-layer-checks).
 - **Response:** `{ "result": { "allow": true } }` (allow) or
   `{ "result": { "allow": false, "status_code": 403 } }` (deny). Treat anything
   where `allow` is not `true` as **deny**, and answer the client with `status_code`:

@@ -24,17 +24,11 @@
 -- modifiers, chained params, and generic control params (`_format`, `_count`,
 -- ...) are all rejected simply by not appearing in `allow_params`/`allow_includes`.
 --
--- It also rejects an If-None-Exist header on every route: the IG's
--- conditionalCreate is false, and HAPI would answer with the match, whoever owns
--- it. OPA doesn't check this header, so this is the APISIX path's only guard.
+-- It also rejects an If-None-Exist header on every route, and on a write route
+-- (`forward_body`) a body that isn't application/fhir+json in UTF-8 or is over
+-- MAX_BODY_BYTES. It passes OPA the raw body, the same bytes HAPI gets.
 --
--- On a write route (`forward_body`) it checks the body before OPA and HAPI see it:
---   * Content-Type is application/fhir+json in UTF-8. OPA always reads the body
---     as UTF-8, so a body in another charset could read differently to HAPI.
---   * the body is at most MAX_BODY_BYTES
--- and passes OPA the raw body, the same bytes HAPI gets. Its JSON is OPA's to
--- read: OPA denies a body it can't use, and keeps the same value as HAPI for a
--- repeated key, the last (fulfiller.hurl pins that).
+-- Why each check is needed: opa/README.md, "What each layer checks".
 --
 -- Violations return 400 + an OperationOutcome (FHIR's `handling=strict`
 -- behaviour for unsupported parameters; matches what HAPI itself returns), or 415

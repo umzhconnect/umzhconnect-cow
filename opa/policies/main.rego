@@ -27,9 +27,8 @@
 # rules 2 and 6 were removed in #7.
 #
 # Naming: this package isn't exposed outside the cluster, so it uses no `_`
-# prefix.  The backend credential is protected by being read only inside
-# fhir_fetch, which returns the response but never the request, and by
-# system.rego, which closes the APIs that could still see it; not by a name.
+# prefix.  The backend credential is protected by fhir_fetch and system.rego, not
+# by a name (opa/README.md).
 # =============================================================================
 
 package umzh.authz
@@ -185,13 +184,8 @@ fhir_base := base if {
 # GET <url> on the FHIR server and return the response.  The request carries
 # Authorization when FHIR_BACKEND_AUTHORIZATION is set in the OPA process
 # environment, e.g. "Basic <base64(user:pass)>"; unset or empty ⇒ no header.
-#
-# The credential is a secret, so it's read only here and never leaves this
-# function: no rule holds it (OPA's data API returns every rule's value), and no
-# function returns it (the query API can call any function).  The request object
-# that holds it goes straight into http.send and is never a result.  What can
-# still see it are explain traces, ad-hoc queries (opa.runtime() itself) and
-# policy uploads; system.rego, with OPA's --authorization=basic, refuses them all.
+# The credential is read only here and never returned: no rule holds it, and the
+# request that carries it is never a result (opa/README.md explains why).
 fhir_fetch(url) := http.send({
 	"method": "GET",
 	"url": url,

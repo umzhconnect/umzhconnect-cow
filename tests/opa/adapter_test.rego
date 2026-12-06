@@ -173,6 +173,17 @@ test_update_decided_on_body_and_version if {
 	_real_decision(_write(_cancelled, {"if-match": `W/"3"`})) == {"allow": true}
 }
 
+# A repeated Authorization or If-Match, as an array of values or joined with ", ",
+# never allows: the gateway needn't refuse repeated headers for OPA's sake.
+test_repeated_header_never_allows if {
+	every authorization in [[_bearer.authorization, _bearer.authorization], concat(", ", [_bearer.authorization, _bearer.authorization])] {
+		_real_decision(object.union(_create(_created), {"headers": {"authorization": authorization}})) == {"allow": false, "status_code": 403}
+	}
+	every if_match in [[`W/"3"`, `W/"3"`], `W/"3", W/"3"`] {
+		not _real_decision(_write(_cancelled, {"if-match": if_match})).allow
+	}
+}
+
 test_wrong_version_answers_412 if {
 	every headers in [{"if-match": `W/"2"`}, {}] {
 		_real_decision(_write(_cancelled, headers)) == {"allow": false, "status_code": 412}
