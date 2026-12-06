@@ -141,6 +141,17 @@ GET {{gateway_url}}/fhir/Patient/good%23x
 Authorization: Bearer {{token}}
 HTTP 404
 
+# A trailing newline: PCRE's $ would match before it, so the patterns end in \z.
+GET {{gateway_url}}/fhir/Patient?_id={{pat_id}}%0A
+Authorization: Bearer {{token}}
+HTTP 400
+[Asserts]
+jsonpath "$.issue[0].diagnostics" contains "_id is not a valid FHIR id"
+
+GET {{gateway_url}}/fhir/Patient/{{pat_id}}%0A
+Authorization: Bearer {{token}}
+HTTP 404
+
 # A resource that is NOT in the SR graph → OPA denies (403), end to end.
 GET {{gateway_url}}/fhir/Patient/not-in-graph
 Authorization: Bearer {{token}}

@@ -260,7 +260,7 @@ function _M.access(conf, ctx)
         -- FHIR id syntax. OPA builds its fetch URL from this id (and checks it too):
         -- `good#/QuestionnaireResponse/victim` would be `good` to OPA's fetch.
         -- A bare `_id` (no `=`) arrives as a boolean.
-        if type(val) ~= "string" or not ngx.re.find(val, [[^[A-Za-z0-9.-]{1,64}$]], "jo") then
+        if type(val) ~= "string" or not ngx.re.find(val, [[^[A-Za-z0-9.-]{1,64}\z]], "jo") then
           return reject("invalid", "_id is not a valid FHIR id")
         end
       end

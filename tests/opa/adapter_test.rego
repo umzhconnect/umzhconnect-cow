@@ -337,7 +337,6 @@ test_missing_method_or_path_denied if {
 		{"path": "/fhir/Task", "query_string": "", "headers": _bearer},
 		{"method": "GET", "query_string": "", "headers": _bearer},
 	] {
-		policy_input := data.umzh.authz.gateway._policy_input with input as {"request": request}
 		data.umzh.authz.gateway.decision == {"allow": false, "status_code": 403} with input as {"request": request}
 	}
 }

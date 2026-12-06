@@ -62,6 +62,7 @@ run() {  # run <hurl-file> [extra --variable args...]
 # --- Unauthenticated suite (always) ---
 run "${HURL_DIR}/01-health.hurl"
 run "${HURL_DIR}/02-auth-negative.hurl"
+run "${HURL_DIR}/03-opa-api.hurl"
 
 # --- Role scenarios (need an auth source to mint tokens) ---
 if [ "$TOKEN_SOURCE" = "mock" ]; then

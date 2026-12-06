@@ -113,7 +113,7 @@ routes:
     vars:
       - - "uri"
         - "~~"
-        - "^/fhir/Task/[A-Za-z0-9.-]{1,64}$"
+        - '^/fhir/Task/[A-Za-z0-9.-]{1,64}\z'
     priority: 10
     plugins:
       openid-connect:
@@ -166,7 +166,7 @@ routes:
     vars:
       - - "uri"
         - "~~"
-        - "^/fhir/[^/]+/[A-Za-z0-9.-]{1,64}$"
+        - '^/fhir/[^/]+/[A-Za-z0-9.-]{1,64}\z'
     priority: 5
     plugins:
       openid-connect:

@@ -92,9 +92,10 @@ organization, scope or context.
 ## Environment (`environments/Local.bru`)
 
 Points at the default host ports (gateway `:9081`, custodian `:9087`, OPA `:9181`,
-auth server `:8180`), the `orgA` test org identity, and `orgRef` set to
-this party's test org (the test suite's `OUR_ORG`). Adjust these to your ecosystem — `orgRef` must equal
-the token's `organization_reference`. The client id is not set here: the
+auth server `:8180`), the `orgA` test org identity, `orgRef` set to this
+party's org, and `serviceRequestRef`, the context `Auth/Get token` binds the token
+to (the ServiceRequest `Gateway/Search ServiceRequest` reads). Adjust these to your
+ecosystem — `orgRef` must equal the token's `organization_reference`. The client id is not set here: the
 custodian always uses its own `CLIENT_ID` (`L2_CLIENT_ID` in `.env`).
 
 `accessToken`, `taskId`, `taskVersion`, and `bearerToken` are secret vars — filled at
