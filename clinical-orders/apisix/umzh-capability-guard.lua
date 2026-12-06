@@ -29,12 +29,12 @@
 -- it. OPA doesn't check this header, so this is the APISIX path's only guard.
 --
 -- On a write route (`forward_body`) it checks the body before OPA and HAPI see it:
---   * Content-Type is application/fhir+json (parameters such as charset allowed)
---   * the body is one JSON object, at most MAX_BODY_BYTES
---   * no object in it, at any depth, has the same key twice. OPA and HAPI parse
---     the body separately, and each could keep a different value: a different
---     `requester` would let OPA approve a Task HAPI stores under another name.
---     Keys are compared decoded, so "requester" is "requester".
+--   * Content-Type is application/fhir+json in UTF-8. OPA always reads the body
+--     as UTF-8, so a body in another charset could read differently to HAPI.
+--   * the body is at most MAX_BODY_BYTES
+-- and passes OPA the raw body, the same bytes HAPI gets. Its JSON is OPA's to
+-- read: OPA denies a body it can't use, and keeps the same value as HAPI for a
+-- repeated key, the last (fulfiller.hurl pins that).
 --
 -- Violations return 400 + an OperationOutcome (FHIR's `handling=strict`
 -- behaviour for unsupported parameters; matches what HAPI itself returns), or 415
@@ -117,84 +117,20 @@ local function reject(issue_code, msg, status)
   }
 end
 
-local byte, sub = string.byte, string.sub
-local B_QUOTE, B_BACKSLASH, B_COMMA = 34, 92, 44
-local B_LBRACE, B_RBRACE, B_LBRACKET, B_RBRACKET = 123, 125, 91, 93
-
--- The first key that appears twice in one JSON object, at any depth, or nil.
--- Keys are compared decoded, so "requester" is "requester". Expects valid
--- JSON: decode it first. cjson keeps one of the values silently, so it can't tell.
-local function duplicate_key(s)
-  local stack, top = {}, nil
-  local i, n = 1, #s
-  while i <= n do
-    local b = byte(s, i)
-    if b == B_QUOTE then
-      -- A string: find its closing quote, skipping escaped characters.
-      local j = i + 1
-      while true do
-        local c = byte(s, j)
-        if c == nil then return nil end
-        if c == B_BACKSLASH then
-          j = j + 2
-        elseif c == B_QUOTE then
-          break
-        else
-          j = j + 1
-        end
-      end
-      -- A string where an object expects a key is the key.
-      if top and top.expect_key then
-        local key
-        if sub(s, i, j):find("\\", 1, true) then
-          local decoded = core.json.decode("[" .. sub(s, i, j) .. "]")
-          key = decoded and decoded[1] or sub(s, i, j)
-        else
-          key = sub(s, i + 1, j - 1)
-        end
-        if top.keys[key] then
-          return key
-        end
-        top.keys[key] = true
-        top.expect_key = false
-      end
-      i = j + 1
-    else
-      if b == B_LBRACE then
-        top = { keys = {}, expect_key = true }
-        stack[#stack + 1] = top
-      elseif b == B_LBRACKET then
-        top = {}
-        stack[#stack + 1] = top
-      elseif b == B_RBRACE or b == B_RBRACKET then
-        stack[#stack] = nil
-        top = stack[#stack]
-      elseif b == B_COMMA and top and top.keys then
-        top.expect_key = true
-      end
-      i = i + 1
-    end
-  end
-  return nil
+-- application/fhir+json in UTF-8, the charset OPA reads the body in.
+local function fhir_json(content_type)
+  local ct = (content_type or ""):lower():gsub("%s", "")
+  return ct == "application/fhir+json" or ct == "application/fhir+json;charset=utf-8"
 end
 
 -- The write's body, or a rejection.
 local function checked_body(ctx)
-  local media_type = (ngx.var.content_type or ""):lower():match("^%s*([^;%s]+)")
-  if media_type ~= "application/fhir+json" then
-    return nil, 415, "Content-Type must be application/fhir+json"
+  if not fhir_json(ngx.var.content_type) then
+    return nil, 415, "Content-Type must be application/fhir+json in UTF-8"
   end
   local body = core.request.get_body(MAX_BODY_BYTES, ctx)
   if not body then
     return nil, 400, "request body missing or larger than " .. MAX_BODY_BYTES .. " bytes"
-  end
-  local doc = core.json.decode(body)
-  if type(doc) ~= "table" or getmetatable(doc) == core.json.array_mt then
-    return nil, 400, "request body is not a JSON object"
-  end
-  local dup = duplicate_key(body)
-  if dup then
-    return nil, 400, "duplicate key in request body: " .. dup
   end
   return body
 end

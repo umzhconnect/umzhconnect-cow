@@ -46,8 +46,10 @@ token and injects the backend address itself.
   `_id` twice. A Task write also sends `body`, either the raw request body as a
   string or the same JSON as an object, and any `if-match` header: OPA denies a
   write it can't read. Forward the same `If-Match` and the same body to the FHIR
-  server, after refusing anything but valid `application/fhir+json` without
-  duplicate keys: the decision only holds for what OPA was sent.
+  server, after refusing anything but `application/fhir+json` in UTF-8: the decision
+  only holds for what OPA was sent. Send the raw body string if you can. If you send
+  a parsed object, also refuse duplicate keys, since your parser then decides which
+  value OPA sees.
 - **The consumer refuses what the IG doesn't offer.** OPA doesn't check these, so they
   must stop at the consumer: an `If-None-Exist` header (never pass it to the FHIR
   server), a write anywhere but `POST /fhir/Task` or `PUT /fhir/Task/{id}`, and a

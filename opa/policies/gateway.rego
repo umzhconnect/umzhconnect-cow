@@ -45,10 +45,11 @@ import rego.v1
 #     is false), and so is any write but POST /fhir/Task or PUT /fhir/Task/<id>.
 #   - Sanity checks on header and query parameter values and on the body. For
 #     example, a resource id, in the path or in _id, matches FHIR id syntax
-#     ^[A-Za-z0-9.-]{1,64}$ (OPA builds its fetch URL from it, and checks it too), _id is
-#     single-valued, each header name appears once, and a write's body is valid
-#     application/fhir+json with no duplicate keys (OPA and the FHIR server could
-#     each keep a different one of the values).
+#     ^[A-Za-z0-9.-]{1,64}$ (OPA builds its fetch URL from it, and checks it
+#     too), _id is single-valued, each header name appears once, and a write's
+#     body is application/fhir+json in UTF-8, the charset OPA reads it in.  A
+#     gateway that sends OPA the body as a parsed object must also refuse
+#     duplicate keys: its parser then decides which value OPA sees.
 #   - Scoping a Task search to the caller. On GET /fhir/Task it sets
 #     requester=<the token's organization_reference> on the query it forwards to
 #     the FHIR server, replacing any requester the client sent. OPA only decides
